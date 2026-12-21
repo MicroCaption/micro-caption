@@ -83,6 +83,7 @@ def _apply_env_overrides(cfg: dict) -> None:
         'MC_IO_ADAPTER':           ('io', 'adapter'),
         'MC_ASR_PRIMARY':          ('asr', 'primary'),
         'MC_OUTPUT_WEBVTT_PORT':   ('output', 'webvtt', 'port'),
+        'MC_CAPTION_POSITION':     ('io', 'burn_in', 'position'),
         'MC_ALSA_DEVICE':          ('io', 'alsa', 'device'),
         'MC_AUTH_CLIENT_ID':       ('auth', 'google_client_id'),
         'MC_AUTH_CLIENT_SECRET':   ('auth', 'google_client_secret'),

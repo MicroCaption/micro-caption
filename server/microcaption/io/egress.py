@@ -482,7 +482,8 @@ class EgressPipeline:
         overlay = self._mk(
             'textoverlay', 'burnin',
             font_desc=self._cfg.get('font', 'DejaVu Sans Bold 18'),
-            halignment='left', valignment='bottom', line_alignment='left',
+            halignment='left',
+            valignment=self._cfg.get('position', 'bottom'), line_alignment='left',
             wrap_mode='none', shaded_background=True, shading_value=170,
             draw_shadow=False)
         for el in (hold, vdelay, overlay):
@@ -537,7 +538,7 @@ class EgressPipeline:
             ev = info.get_event()
             if ev is not None and ev.type == Gst.EventType.CAPS:
                 st = ev.parse_caps().get_structure(0)
-                # 10% side margin and 8% bottom margin: inside title-safe.
+                # 10% side margin and 8% top/bottom margin: inside title-safe.
                 overlay.set_property('xpad', st.get_int('width')[1] // 10)
                 overlay.set_property('ypad', st.get_int('height')[1] * 8 // 100)
             return Gst.PadProbeReturn.OK

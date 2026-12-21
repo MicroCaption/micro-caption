@@ -61,6 +61,7 @@ io:
                              #   survive the picture changing size mid-stream.
     srt_latency_ms: 500      # raise on a lossy network
     font: DejaVu Sans Bold 18   # size is relative to a 640-wide picture
+    position: bottom         # bottom | top (top keeps clear of a lower banner)
     rows: 2
     max_chars: 32
     hold_sec: 4.0            # clear the screen after this much silence
