@@ -9,6 +9,7 @@ rtsp: no
 hls: no
 webrtc: no
 srt: no
+moq: no
 api: no
 metrics: no
 
