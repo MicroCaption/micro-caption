@@ -54,8 +54,9 @@
         </label>
         <div class="hint" id="burn-ingest-hint"></div>
         <label class="relay-label">Destination
-          <input type="text" id="burn-dest" placeholder="srt://telvue-address:port  or  rtmp://telvue-address/telvue-rtmp/stream-name" pattern="(srt|rtmps?|udp)://.+" title="Starts with srt://, rtmp:// or udp://" required>
+          <input type="text" id="burn-dest" value="rtmp://localhost:1935/live/captioned" pattern="(srt|rtmps?|udp)://.+" title="Starts with srt://, rtmp:// or udp://" required>
         </label>
+        <div class="hint" id="burn-pull-hint"></div>
         <button id="burn-btn" class="btn-primary" type="submit">&#9654;&nbsp;Start</button>
       </form>
     </div>

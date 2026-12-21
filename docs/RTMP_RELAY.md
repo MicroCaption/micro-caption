@@ -79,6 +79,10 @@ instead of embedding them, so they show on any receiver. Settings are under
 - **Source:** a DeckLink input directly (`sdi://N`), or the OBS feed through
   mediamtx as above. Only one program can open an SDI input, so close OBS's
   DeckLink source before using `sdi://N`.
+- **Destination, TelVue pulls a link (simplest):** keep mediamtx running and send to
+  `rtmp://localhost:1935/live/captioned`, then point the TelVue at
+  `rtmp://<this-machine-ip>:1935/live/captioned`. The link only works while a
+  session is running, starting about 7 s after it begins.
 - **Destination, SRT:** the HyperCaster listens, so add a Live Stream of type SRT
   with a port there, then use `srt://<telvue-ip>:<port>` here.
 - **Destination, RTMP push:** `rtmp://<telvue-ip>/telvue-rtmp/<stream-name>`.

@@ -282,6 +282,7 @@ async function prepareBurn(){
   const ep=_ingestEndpoint(_relaySource);
   document.getElementById('burn-ingest-hint').textContent=
     `For the OBS feed, stream from OBS to ${ep.server} with key ${ep.key} first.`;
+  showPullLink();
   let devices=[];
   try{devices=(await (await fetch(API+'/api/sdi/devices')).json()).devices||[];}
   catch(e){/* OBS feed only */}
@@ -294,6 +295,18 @@ async function prepareBurn(){
   sel.value=prev;
   if(sel.selectedIndex<0)sel.selectedIndex=0;
 }
+
+// When the output goes to this machine's own RTMP server, show the link the
+// TelVue should pull.
+function showPullLink(){
+  const m=document.getElementById('burn-dest').value.trim()
+    .match(/^rtmp:\/\/(?:localhost|127\.0\.0\.1)(:\d+)?(\/.+)$/i);
+  const local=['localhost','127.0.0.1'].includes(location.hostname);
+  document.getElementById('burn-pull-hint').textContent=m
+    ?`Point the TelVue at rtmp://${local?'<this machine’s IP>':location.hostname}${m[1]||':1935'}${m[2]}`
+    :'';
+}
+document.getElementById('burn-dest')?.addEventListener('input',showPullLink);
 
 const burnForm=document.getElementById('burn-form');
 if(burnForm){
