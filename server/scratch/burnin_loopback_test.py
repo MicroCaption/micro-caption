@@ -3,8 +3,9 @@
 Loopback proof for burnt-in captions: fake OBS → mediamtx → EgressPipeline →
 SRT listener, RTMP server, or .ts file. No GPU: captions are pushed directly.
 
-Each second the source flashes white with a beep, so the received file shows
-A/V sync, and captions "N" are timed to second N of the stream.
+Each second the source flashes white with a beep. The test hears each beep the
+way ASR would and captions it, then checks in the received video that caption
+and flash appear on the same frame.
 
 Run from server/:  python3 scratch/burnin_loopback_test.py [srt|rtmp] [WxH] [SECONDS]
 The received stream is written to /tmp/burnin_<mode>.ts.
@@ -14,6 +15,8 @@ import socket
 import subprocess
 import sys
 import time
+
+import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -35,6 +38,24 @@ DEST, LISTEN = {
 DELAY_MS = 4000
 
 
+def check_sync() -> bool:
+    """Compare, frame by frame, when the flash and the caption box appear."""
+    w, h = 320, 180
+    raw = subprocess.run(
+        ['ffmpeg', '-v', 'error', '-i', OUT, '-vf', f'scale={w}:{h}',
+         '-pix_fmt', 'gray', '-f', 'rawvideo', '-'],
+        capture_output=True).stdout
+    frames = np.frombuffer(raw, np.uint8).reshape(-1, h, w)
+    flash = frames[:, 60:100].mean(axis=(1, 2)) > 200
+    # Inside a flash, the caption box is the only dark thing in this area.
+    box = frames[:, 152:160, 36:80].mean(axis=(1, 2)) < 170
+    starts = np.flatnonzero(flash[1:] & ~flash[:-1]) + 1
+    late = [next((k for k in range(4) if i + k < len(box) and flash[i + k]
+                  and box[i + k]), None) for i in starts]
+    print('flashes:', len(starts), ' caption lag in frames:', late)
+    return len(starts) > 5 and all(k is not None and k <= 2 for k in late[1:-1])
+
+
 def main() -> int:
     quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     env = dict(os.environ, MTX_RTMPADDRESS=f'127.0.0.1:{PORT}')
@@ -45,13 +66,23 @@ def main() -> int:
         procs.append(subprocess.Popen(
             [f'{HERE}/../vendor/mediamtx/mediamtx', f'{HERE}/mediamtx.yml'],
             env=env, **quiet))
-    burnin = BurnInCaptions()
+    burnin = BurnInCaptions({'hold_sec': 0.5})
     eg = EgressPipeline(SOURCE, DEST, {
         'fps': '30000/1001', 'caption_delay_ms': DELAY_MS, 'bitrate': 4000,
     }, burnin=burnin)
-    ended, audio = [], []
+    ended, audio, beeps = [], [], []
     eg.set_end_callback(ended.append)
-    eg.set_audio_callback(lambda c: audio.append(c.timestamp))
+
+    def on_audio(chunk):
+        audio.append(chunk.timestamp)
+        loud = np.flatnonzero(np.abs(chunk.samples) > 0.2)
+        if len(loud):
+            t = chunk.timestamp - (len(chunk.samples) - loud[0]) / 16000
+            if not beeps or t - beeps[-1] > 0.5:
+                beeps.append(t)
+                burnin.push(f'beep{len(beeps)}_Q&A_<live>', t, t)
+
+    eg.set_audio_callback(on_audio)
     try:
         time.sleep(1)
         flash = "drawbox=c=white:t=fill:enable='lt(mod(t,1),0.1)'"
@@ -69,9 +100,6 @@ def main() -> int:
             procs.append(subprocess.Popen(recv, **quiet))
             time.sleep(1)
         eg.start()
-        burnin.push('Q&A <live> captions, burnt in for the TelVue test.', 1, 3)
-        for i in range(4, SECONDS + 5):
-            burnin.push(f'second {i}.', i, i + 0.5)
         if MODE == 'rtmp':
             time.sleep(DELAY_MS / 1000 + 2)   # nothing is published before this
             procs.append(subprocess.Popen(recv, **quiet))
@@ -82,7 +110,7 @@ def main() -> int:
         eg.stop()
         for p in procs:
             p.terminate()
-    return 1 if ended else 0
+    return 0 if check_sync() and not ended else 1
 
 
 if __name__ == '__main__':

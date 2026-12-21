@@ -491,6 +491,9 @@ class EgressPipeline:
         hold.link(vdelay)
         vdelay.link(overlay)
         overlay.link(tail)
+        # The source's own timeline, before the hold-back re-stamps it.
+        vdelay.get_static_pad('sink').add_probe(
+            Gst.PadProbeType.EVENT_DOWNSTREAM, self._on_burnin_segment)
         # Runs on the video streaming thread, so text changes on exact frames.
         vdelay.get_static_pad('src').add_probe(
             Gst.PadProbeType.BUFFER | Gst.PadProbeType.EVENT_DOWNSTREAM,
@@ -523,6 +526,12 @@ class EgressPipeline:
                 self._delay_armed = True
         return Gst.PadProbeReturn.REMOVE
 
+    def _on_burnin_segment(self, _pad, info) -> Gst.PadProbeReturn:
+        ev = info.get_event()
+        if ev is not None and ev.type == Gst.EventType.SEGMENT:
+            self._vsegment = ev.parse_segment()
+        return Gst.PadProbeReturn.OK
+
     def _on_burnin_frame(self, _pad, info, overlay) -> Gst.PadProbeReturn:
         if info.type & Gst.PadProbeType.EVENT_DOWNSTREAM:
             ev = info.get_event()
@@ -532,9 +541,15 @@ class EgressPipeline:
                 overlay.set_property('xpad', st.get_int('width')[1] // 10)
                 overlay.set_property('ypad', st.get_int('height')[1] * 8 // 100)
             return Gst.PadProbeReturn.OK
-        # ASR stamps audio by arrival time; this frame arrived delay_ms ago.
-        now = time.time() - self._start_time - self._delay_ms / 1000.0
-        text = self.burnin.text_at(now)
+        # Words carry the source's own timestamps (see _on_asr_sample), so they
+        # match the picture however unevenly the source was delivered.
+        pts = info.get_buffer().pts
+        if self._vsegment is None or pts == Gst.CLOCK_TIME_NONE:
+            return Gst.PadProbeReturn.OK
+        rt = self._vsegment.to_running_time(Gst.Format.TIME, pts)
+        if rt == Gst.CLOCK_TIME_NONE:
+            return Gst.PadProbeReturn.OK
+        text = self.burnin.text_at(rt / Gst.SECOND)
         if text != self._overlay_text:
             self._overlay_text = text
             # textoverlay parses Pango markup, so & and < must be escaped.
@@ -655,6 +670,13 @@ class EgressPipeline:
         try:
             samples = np.frombuffer(mi.data, dtype=np.float32).copy()
             ts = time.time() - self._start_time
+            if self.burnin is not None:
+                # Chunk end on the source timeline; ASR counts back from it.
+                rt = sample.get_segment().to_running_time(
+                    Gst.Format.TIME, buf.pts)
+                if rt == Gst.CLOCK_TIME_NONE:
+                    return Gst.FlowReturn.OK
+                ts = rt / Gst.SECOND + len(samples) / _ASR_SAMPLE_RATE
             self._audio_cb(AudioChunk(samples=samples, timestamp=ts,
                                       sample_rate=_ASR_SAMPLE_RATE))
         finally:
