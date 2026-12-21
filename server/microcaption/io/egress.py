@@ -19,6 +19,8 @@ import collections
 import queue as _queue
 import threading
 import time
+import urllib.parse
+from fractions import Fraction
 from typing import Optional
 
 import numpy as np
@@ -27,6 +29,7 @@ import gi
 gi.require_version('Gst', '1.0')
 from gi.repository import Gst, GLib
 
+from ..caption.burnin import BurnInCaptions
 from ..caption.packetizer_608 import FRAME_NULL
 from ..caption.rollup_608 import RollUp608Encoder, EDM
 from .base import AudioChunk
@@ -193,17 +196,31 @@ class EgressPipeline:
     Decode an A/V source, re-encode with embedded closed captions, and mux back
     out to an RTMP endpoint (or a local file for validation).
 
-    *dest* starting with ``rtmp`` selects ``rtmp2sink``; anything else is treated
-    as a local file path (``filesink``).
+    *dest* picks the container and sink: ``rtmp(s)://`` → FLV, ``srt://`` and
+    ``udp://`` → MPEG-TS, anything else → a local file (``.ts`` is MPEG-TS,
+    otherwise FLV).
+
+    *source_uri* may be ``sdi://N`` to capture a DeckLink sub-device directly.
+
+    With *burnin* set, captions are drawn into the picture (open captions)
+    instead of embedded, and A/V is held back ``caption_delay_ms`` so each word
+    appears as it is spoken.
     """
 
     def __init__(self, source_uri: str, dest: str, config: dict,
-                 injector: Optional[CaptionInjector] = None) -> None:
+                 injector: Optional[CaptionInjector] = None,
+                 burnin: Optional[BurnInCaptions] = None) -> None:
         Gst.init(None)
+        if burnin is not None and injector is not None:
+            raise ValueError('captions are either burnt in or embedded, not both')
         self._source_uri = source_uri
         self._dest = dest
         self._cfg = config or {}
-        self._fps = int(self._cfg.get('fps', 30))
+        # "30" or "30000/1001". Embedded captions need a whole-number rate.
+        self._rate = Fraction(str(self._cfg.get('fps', 30)))
+        self._fps = round(self._rate)
+        if injector is not None:
+            self._rate = Fraction(self._fps)
         self._delay_ms = int(self._cfg.get('caption_delay_ms', 0))
         # Input spec limits — streams above this are rejected (CPU re-encode is
         # only real-time-safe up to ~1080p60).
@@ -211,12 +228,16 @@ class EgressPipeline:
         self._max_h = int(self._cfg.get('max_height', 1080))
         self._max_fps = int(self._cfg.get('max_fps', 60))
         self.injector = injector
+        self.burnin = burnin
+        self._overlay_text = ''
+        self._delay_lock = threading.Lock()
+        self._delay_armed = False
 
         self._pipeline: Optional[Gst.Pipeline] = None
         self._loop: Optional[GLib.MainLoop] = None
         self._thread: Optional[threading.Thread] = None
         self._cccombiner: Optional[Gst.Element] = None
-        self._flvmux: Optional[Gst.Element] = None
+        self._mux: Optional[Gst.Element] = None
         self._running = False
         self._ended = False
         self._end_cb = None
@@ -258,6 +279,9 @@ class EgressPipeline:
         self._thread.start()
         if self.injector is not None:
             self.injector.start()   # begin pacing captions onto the clock
+        if self._is_sdi:
+            threading.Thread(target=self._sdi_signal_check, daemon=True,
+                             name='egress-sdi-signal').start()
 
     def stop(self) -> None:
         self._running = False
@@ -283,7 +307,10 @@ class EgressPipeline:
     # ── construction ──────────────────────────────────────────────────────────
     def _build(self) -> Gst.Pipeline:
         p = Gst.Pipeline.new('egress')
+        burn = self.burnin is not None
 
+        if self._is_sdi:
+            return self._finish_build(p, None, burn)
         src = Gst.ElementFactory.make('uridecodebin', 'src')
         src.set_property('uri', self._source_uri)
         # Force software decoders so frames land in system memory.  Hardware
@@ -293,7 +320,10 @@ class EgressPipeline:
             src.set_property('force-sw-decoders', True)
         except Exception:
             pass
+        return self._finish_build(p, src, burn)
 
+    def _finish_build(self, p: Gst.Pipeline, src: Optional[Gst.Element],
+                      burn: bool) -> Gst.Pipeline:
         # ── video chain: queue → normalize → cccombiner → x264 → parse → mux ──
         # Plain decoupling queue — do NOT use min-threshold-time to delay: on a
         # live stream it gates output whenever the buffer dips below the
@@ -311,7 +341,9 @@ class EgressPipeline:
         vscale = Gst.ElementFactory.make('videoscale', 'vscale')
         vcaps = Gst.ElementFactory.make('capsfilter', 'vcaps')
         vcaps.set_property('caps', Gst.Caps.from_string(
-            f'video/x-raw,format=I420,framerate={self._fps}/1'))
+            'video/x-raw,format=I420,'
+            f'framerate={self._rate.numerator}/{self._rate.denominator}'
+            + self._size_caps()))
         cccombiner = Gst.ElementFactory.make('cccombiner', 'cc')
         # Give the aggregator slack so a caption pair pushed just after its video
         # frame passes the probe still lands on that frame.
@@ -334,7 +366,9 @@ class EgressPipeline:
         atee = Gst.ElementFactory.make('tee', 'atee')
         # egress audio branch (delayed to match the held-back video)
         aqueue = self._mk('queue', 'aqueue', max_size_buffers=0,
-                          max_size_bytes=0, max_size_time=2 * Gst.SECOND)
+                          max_size_bytes=0,
+                          max_size_time=self._q_time() if burn
+                          else 2 * Gst.SECOND)
         aconv = Gst.ElementFactory.make('audioconvert', 'aconv')
         ares = Gst.ElementFactory.make('audioresample', 'ares')
         acaps = Gst.ElementFactory.make('capsfilter', 'acaps')
@@ -360,34 +394,51 @@ class EgressPipeline:
         asr_sink.set_property('sync', False)
 
         # ── muxer + sink ──────────────────────────────────────────────────────
-        flvmux = Gst.ElementFactory.make('flvmux', 'mux')
-        flvmux.set_property('streamable', True)
+        mux = self._make_mux()
         sink = self._make_sink()
 
-        for el in (src, vqueue, vconv, vrate, vscale, vcaps,
+        for el in (vqueue, vconv, vrate, vscale, vcaps,
                    cccombiner, x264, h264parse,
                    atee, aqueue, aconv, ares, acaps, aenc, aparse,
                    asr_q, asr_conv, asr_res, asr_caps, asr_sink,
-                   flvmux, sink):
+                   mux, sink):
             p.add(el)
+        if src is not None:
+            p.add(src)
 
         # static links (everything except the dynamic uridecodebin pads)
         vqueue.link(vconv)
-        vconv.link(vrate)
+        if burn:
+            # SDI is usually interlaced; text drawn on fields would comb.
+            deint = self._mk('deinterlace', 'deint', fields=1)   # 1 = top
+            p.add(deint)
+            vconv.link(deint)
+            deint.link(vrate)
+        else:
+            vconv.link(vrate)
         vrate.link(vscale)
         vscale.link(vcaps)
-        vcaps.link(cccombiner)
+        if burn:
+            self._link_burnin_branch(p, vcaps, cccombiner)
+        else:
+            vcaps.link(cccombiner)
         cccombiner.link(x264)
         x264.link(h264parse)
-        h264parse.link(flvmux)
+        h264parse.link(mux)
         # audio egress branch
         atee.link(aqueue)
         aqueue.link(aconv)
         aconv.link(ares)
         ares.link(acaps)
-        acaps.link(aenc)
+        if burn:
+            adelay = self._mk('clocksync', 'adelay')
+            p.add(adelay)
+            acaps.link(adelay)
+            adelay.link(aenc)
+        else:
+            acaps.link(aenc)
         aenc.link(aparse)
-        aparse.link(flvmux)
+        aparse.link(mux)
         # audio ASR-tap branch
         atee.link(asr_q)
         asr_q.link(asr_conv)
@@ -395,7 +446,7 @@ class EgressPipeline:
         asr_res.link(asr_caps)
         asr_caps.link(asr_sink)
         asr_sink.connect('new-sample', self._on_asr_sample)
-        flvmux.link(sink)
+        mux.link(sink)
 
         # caption branch — the injector's pusher emits one pair per video frame,
         # driven by a probe on the (post-videorate, 30 fps) video just before
@@ -409,9 +460,116 @@ class EgressPipeline:
                 self._on_video_frame)
 
         self._cccombiner = cccombiner
-        self._flvmux = flvmux
-        src.connect('pad-added', self._on_pad_added)
+        self._mux = mux
+        if burn:
+            for name in ('vqueue', 'atee'):
+                p.get_by_name(name).get_static_pad('sink').add_probe(
+                    Gst.PadProbeType.BUFFER | Gst.PadProbeType.EVENT_DOWNSTREAM,
+                    self._arm_delay, {})
+        if src is not None:
+            src.connect('pad-added', self._on_pad_added)
+        else:
+            self._add_sdi_source(p, vqueue, atee)
         return p
+
+    # ── burnt-in captions ─────────────────────────────────────────────────────
+    def _link_burnin_branch(self, p: Gst.Pipeline, head: Gst.Element,
+                            tail: Gst.Element) -> None:
+        """head → delay queue → clocksync → textoverlay → tail."""
+        hold = self._mk('queue', 'vhold', max_size_buffers=0,
+                        max_size_bytes=0, max_size_time=self._q_time())
+        vdelay = self._mk('clocksync', 'vdelay')
+        overlay = self._mk(
+            'textoverlay', 'burnin',
+            font_desc=self._cfg.get('font', 'DejaVu Sans Bold 18'),
+            halignment='left', valignment='bottom', line_alignment='left',
+            wrap_mode='none', shaded_background=True, shading_value=170,
+            draw_shadow=False)
+        for el in (hold, vdelay, overlay):
+            p.add(el)
+        head.link(hold)
+        hold.link(vdelay)
+        vdelay.link(overlay)
+        overlay.link(tail)
+        # Runs on the video streaming thread, so text changes on exact frames.
+        vdelay.get_static_pad('src').add_probe(
+            Gst.PadProbeType.BUFFER | Gst.PadProbeType.EVENT_DOWNSTREAM,
+            self._on_burnin_frame, overlay)
+
+    def _arm_delay(self, _pad, info, seg: dict) -> Gst.PadProbeReturn:
+        """On the first buffer of either stream, fix the hold-back for both.
+
+        The source's running time can trail the clock (slow connect), so that
+        gap is added; otherwise it would eat into the caption delay."""
+        if info.type & Gst.PadProbeType.EVENT_DOWNSTREAM:
+            ev = info.get_event()
+            if ev is not None and ev.type == Gst.EventType.SEGMENT:
+                seg['segment'] = ev.parse_segment()
+            return Gst.PadProbeReturn.OK
+        with self._delay_lock:
+            if not self._delay_armed:
+                buf = info.get_buffer()
+                clock = self._pipeline.get_clock() if self._pipeline else None
+                if clock is None or 'segment' not in seg:
+                    return Gst.PadProbeReturn.OK
+                now = clock.get_time() - self._pipeline.get_base_time()
+                rt = seg['segment'].to_running_time(Gst.Format.TIME, buf.pts)
+                offset = self._delay_ns() + now - rt
+                for name in ('vdelay', 'adelay'):
+                    el = self._pipeline.get_by_name(name)
+                    el.set_property('ts-offset', offset)
+                    # Re-stamp too, so the muxer and sink see on-time buffers.
+                    el.get_static_pad('src').set_offset(offset)
+                self._delay_armed = True
+        return Gst.PadProbeReturn.REMOVE
+
+    def _on_burnin_frame(self, _pad, info, overlay) -> Gst.PadProbeReturn:
+        if info.type & Gst.PadProbeType.EVENT_DOWNSTREAM:
+            ev = info.get_event()
+            if ev is not None and ev.type == Gst.EventType.CAPS:
+                st = ev.parse_caps().get_structure(0)
+                # 10% side margin and 8% bottom margin: inside title-safe.
+                overlay.set_property('xpad', st.get_int('width')[1] // 10)
+                overlay.set_property('ypad', st.get_int('height')[1] * 8 // 100)
+            return Gst.PadProbeReturn.OK
+        # ASR stamps audio by arrival time; this frame arrived delay_ms ago.
+        now = time.time() - self._start_time - self._delay_ms / 1000.0
+        text = self.burnin.text_at(now)
+        if text != self._overlay_text:
+            self._overlay_text = text
+            # textoverlay parses Pango markup, so & and < must be escaped.
+            overlay.set_property('text', GLib.markup_escape_text(text))
+        return Gst.PadProbeReturn.OK
+
+    # ── SDI source ────────────────────────────────────────────────────────────
+    @property
+    def _is_sdi(self) -> bool:
+        return self._source_uri.lower().startswith('sdi://')
+
+    def _add_sdi_source(self, p, vqueue, atee) -> None:
+        index = int(self._source_uri[len('sdi://'):])
+        vsrc = self._mk('decklinkvideosrc', 'sdi-video', device_number=index)
+        asrc = self._mk('decklinkaudiosrc', 'sdi-audio', device_number=index,
+                        connection='embedded')
+        for el in (vsrc, asrc):
+            p.add(el)
+        vsrc.link(vqueue)
+        asrc.link(atee)
+
+    def _sdi_signal_check(self) -> None:
+        """Fail at startup if the input never locks. A later signal loss keeps
+        the output up: dropping the feed is worse on air than a black picture."""
+        vsrc = self._pipeline.get_by_name('sdi-video')
+        deadline = time.time() + float(
+            self._cfg.get('signal_timeout_ms', 6000)) / 1000.0
+        while self._running and time.time() < deadline:
+            if vsrc.get_property('signal'):
+                print(f'[Egress] SDI signal locked on {self._source_uri}')
+                return
+            time.sleep(0.25)
+        if self._running:
+            self._fail(f'No SDI signal on input {self._source_uri[6:]}. Check '
+                       'the cable and which connector it is in.')
 
     def _on_pad_added(self, _src, pad: Gst.Pad) -> None:
         caps = pad.get_current_caps() or pad.query_caps(None)
@@ -504,13 +662,36 @@ class EgressPipeline:
         return Gst.FlowReturn.OK
 
     # ── helpers ───────────────────────────────────────────────────────────────
+    def _size_caps(self) -> str:
+        w, h = self._cfg.get('width'), self._cfg.get('height')
+        return (f',width={int(w)},height={int(h)},pixel-aspect-ratio=1/1'
+                if w and h else '')
+
+    def _make_mux(self) -> Gst.Element:
+        dest = self._dest.lower()
+        if dest.startswith(('srt://', 'udp://')) or dest.endswith('.ts'):
+            # 7 TS packets per buffer = one 1316-byte network datagram.
+            return self._mk('mpegtsmux', 'mux', alignment=7)
+        return self._mk('flvmux', 'mux', streamable=True)
+
     def _make_sink(self) -> Gst.Element:
-        if self._dest.lower().startswith('rtmp'):
-            sink = Gst.ElementFactory.make('rtmp2sink', 'sink')
-            sink.set_property('location', self._dest)
+        dest = self._dest.lower()
+        if dest.startswith('rtmp'):
+            sink = self._mk('rtmp2sink', 'sink', location=self._dest)
+        elif dest.startswith('srt://'):
+            sink = self._mk('srtsink', 'sink', uri=self._dest)
+            if 'latency=' not in dest:
+                sink.set_property('latency',
+                                  int(self._cfg.get('srt_latency_ms', 500)))
+        elif dest.startswith('udp://'):
+            url = urllib.parse.urlparse(self._dest)
+            sink = self._mk('udpsink', 'sink', host=url.hostname, port=url.port)
         else:
-            sink = Gst.ElementFactory.make('filesink', 'sink')
-            sink.set_property('location', self._dest)
+            sink = self._mk('filesink', 'sink', location=self._dest)
+        if self.burnin is not None:
+            # Nothing reaches the sink until the hold-back has elapsed, so
+            # waiting for it to preroll would keep the pipeline out of PLAYING.
+            sink.set_property('async', False)
         return sink
 
     def _delay_ns(self) -> int:
@@ -524,7 +705,11 @@ class EgressPipeline:
     def _mk(factory: str, name: str, **props) -> Gst.Element:
         el = Gst.ElementFactory.make(factory, name)
         for k, v in props.items():
-            el.set_property(k.replace('_', '-'), v)
+            k = k.replace('_', '-')
+            if isinstance(v, str):
+                Gst.util_set_object_arg(el, k, v)   # enums by nick
+            else:
+                el.set_property(k, v)
         return el
 
     # ── bus handlers ──────────────────────────────────────────────────────────
@@ -539,7 +724,7 @@ class EgressPipeline:
     def _on_error(self, _bus, msg) -> None:
         err, dbg = msg.parse_error()
         print(f'[Egress] ERROR: {err.message}  ({dbg})')
-        self._notify_end('error')
+        self._notify_end(f'{msg.src.get_name()}: {err.message}')
 
     def _on_eos(self, _bus, _msg) -> None:
         print('[Egress] EOS')

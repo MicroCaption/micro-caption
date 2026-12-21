@@ -50,6 +50,19 @@ io:
     # Where an encoder/OBS pushes so we can ingest it. Receiving a *push* needs a
     # small RTMP server (mediamtx) in front; we pull its local republish below.
     ingest_url: rtmp://localhost:1935/live/stream
+  burn_in:
+    # Relay with captions drawn into the picture (open captions), e.g. to a
+    # TelVue over SRT or RTMP. Overrides io.egress for these sessions.
+    fps: 30000/1001          # 29.97, to match the channel
+    caption_delay_ms: 6500   # A/V hold-back. Must exceed ASR latency (review_delay
+                             #   4.0 + inference) or words appear late.
+    # width: 1920            # set both to force the channel's resolution;
+    # height: 1080           #   unset keeps the source size
+    srt_latency_ms: 500      # raise on a lossy network
+    font: DejaVu Sans Bold 18   # size is relative to a 640-wide picture
+    rows: 2
+    max_chars: 32
+    hold_sec: 4.0            # clear the screen after this much silence
 
 # ── ASR engine ───────────────────────────────────────────────────────────────
 asr:

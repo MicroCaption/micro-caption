@@ -191,6 +191,8 @@ function selectSource(src){
   show('relay-panel', src==='relay');
   if(src==='sdi')refreshSdi();
   if(src==='relay')prepareRelay();
+  show('burn-panel', src==='burn');
+  if(src==='burn')prepareBurn();
 }
 document.querySelectorAll('.source-tab').forEach(t=>
   t.addEventListener('click',()=>selectSource(t.dataset.src)));
@@ -271,6 +273,47 @@ if(relayForm){
       }else if(d.error){alert('Error: '+d.error);}
     }catch(e){alert('Request failed: '+e);}
     finally{btn.disabled=false; btn.textContent='▶ Start relay';}
+  });
+}
+
+// ── Burnt-in relay (TelVue): OBS feed or SDI in, captioned picture out ───
+async function prepareBurn(){
+  await prepareRelay();
+  const ep=_ingestEndpoint(_relaySource);
+  document.getElementById('burn-ingest-hint').textContent=
+    `For the OBS feed, stream from OBS to ${ep.server} with key ${ep.key} first.`;
+  let devices=[];
+  try{devices=(await (await fetch(API+'/api/sdi/devices')).json()).devices||[];}
+  catch(e){/* OBS feed only */}
+  const sel=document.getElementById('burn-source'), prev=sel.value;
+  sel.innerHTML='<option value="">OBS / encoder feed (RTMP)</option>'+
+    devices.filter(d=>d.can_input).map(d=>{
+      const lock=d.signal_locked===true?' (signal)':d.signal_locked===false?' (no signal)':'';
+      return `<option value="sdi://${d.index}">SDI ${d.index} — ${escH(d.label)}${lock}</option>`;
+    }).join('');
+  sel.value=prev;
+  if(sel.selectedIndex<0)sel.selectedIndex=0;
+}
+
+const burnForm=document.getElementById('burn-form');
+if(burnForm){
+  burnForm.addEventListener('submit',async e=>{
+    e.preventDefault();
+    const btn=document.getElementById('burn-btn');
+    const url=document.getElementById('burn-source').value||_relaySource;
+    const dest=document.getElementById('burn-dest').value.trim();
+    btn.disabled=true; btn.textContent='Starting…';
+    try{
+      const r=await fetch(API+'/api/start',{
+        method:'POST',
+        headers:{'Content-Type':'application/x-www-form-urlencoded'},
+        body:new URLSearchParams({url,dest,captions:'burn'}),
+      });
+      const d=await r.json();
+      if(d.session_id){await refresh(); await watchRelayStart(d.session_id);}
+      else if(d.error){alert('Error: '+d.error);}
+    }catch(e){alert('Request failed: '+e);}
+    finally{btn.disabled=false; btn.textContent='▶ Start';}
   });
 }
 

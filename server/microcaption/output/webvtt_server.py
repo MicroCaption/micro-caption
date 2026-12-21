@@ -343,15 +343,20 @@ class _Handler(BaseHTTPRequestHandler):
         params = urllib.parse.parse_qs(body)
         url = params.get('url', [''])[0].strip()
         dest = params.get('dest', [''])[0].strip()
+        captions = params.get('captions', ['embed'])[0].strip()
 
         if not url:
             self._send_json({'error': 'no url provided'}, 400)
             return
 
+        if captions not in ('embed', 'burn'):
+            self._send_json({'error': 'captions must be embed or burn'}, 400)
+            return
+
         session_id = ''
         cb = _Handler.start_callback
         if cb:
-            session_id = cb(url, dest)
+            session_id = cb(url, dest, captions)
 
         self._send_json({
             'session_id': session_id,
@@ -632,7 +637,7 @@ class _Handler(BaseHTTPRequestHandler):
         # Which sub-devices are currently owned by a live SDI session.
         in_use = {}
         for s in list(self._session_registry.values()):
-            if getattr(s, 'source_type', '') == 'sdi' and s.status in ('starting', 'live'):
+            if s.url.lower().startswith('sdi://') and s.status in ('starting', 'live'):
                 try:
                     in_use[int(s.url.split('://', 1)[1])] = s.id
                 except (ValueError, IndexError):
