@@ -56,8 +56,9 @@ io:
     fps: 30000/1001          # 29.97, to match the channel
     caption_delay_ms: 6500   # A/V hold-back. Must exceed ASR latency (review_delay
                              #   4.0 + inference) or words appear late.
-    # width: 1920            # set both to force the channel's resolution;
-    # height: 1080           #   unset keeps the source size
+    width: 1920              # fixed output size. A DeckLink input falls back to
+    height: 1080             #   720x486 whenever SDI drops, and a receiver may not
+                             #   survive the picture changing size mid-stream.
     srt_latency_ms: 500      # raise on a lossy network
     font: DejaVu Sans Bold 18   # size is relative to a 640-wide picture
     rows: 2
