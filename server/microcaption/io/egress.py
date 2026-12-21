@@ -538,9 +538,11 @@ class EgressPipeline:
             ev = info.get_event()
             if ev is not None and ev.type == Gst.EventType.CAPS:
                 st = ev.parse_caps().get_structure(0)
-                # 10% side margin and 8% top/bottom margin: inside title-safe.
+                # 10% side margin, 8% top/bottom by default: inside title-safe.
                 overlay.set_property('xpad', st.get_int('width')[1] // 10)
-                overlay.set_property('ypad', st.get_int('height')[1] * 8 // 100)
+                overlay.set_property('ypad', int(
+                    st.get_int('height')[1]
+                    * float(self._cfg.get('margin_percent', 8)) / 100))
             return Gst.PadProbeReturn.OK
         # Words carry the source's own timestamps (see _on_asr_sample), so they
         # match the picture however unevenly the source was delivered.

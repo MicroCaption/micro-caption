@@ -62,6 +62,8 @@ io:
     srt_latency_ms: 500      # raise on a lossy network
     font: DejaVu Sans Bold 18   # size is relative to a 640-wide picture
     position: bottom         # bottom | top (top keeps clear of a lower banner)
+    margin_percent: 8        # distance from that edge, as % of picture height;
+                             #   raise it to sit just above a lower banner
     rows: 2
     max_chars: 32
     hold_sec: 4.0            # clear the screen after this much silence
