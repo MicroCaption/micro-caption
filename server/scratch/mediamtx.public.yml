@@ -1,0 +1,32 @@
+# mediamtx config for when port 1935 is reachable from outside this network
+# (e.g. a router forwards it so an off-site TelVue can pull the feed).
+#
+# Only programs on this machine may publish. Everyone else can only read the
+# captioned output, and nothing else.
+#
+# Run:  server/vendor/mediamtx/mediamtx server/scratch/mediamtx.public.yml
+rtsp: no
+hls: no
+webrtc: no
+srt: no
+api: no
+metrics: no
+
+authMethod: internal
+authInternalUsers:
+  - user: any
+    pass:
+    ips: ['127.0.0.1', '::1']
+    permissions:
+      - action: publish
+      - action: read
+  - user: any
+    pass:
+    # To allow only the TelVue, put its site's public address here.
+    ips: []
+    permissions:
+      - action: read
+        path: live/captioned
+
+paths:
+  all_others:

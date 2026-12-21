@@ -83,6 +83,9 @@ instead of embedding them, so they show on any receiver. Settings are under
   `rtmp://localhost:1935/live/captioned`, then point the TelVue at
   `rtmp://<this-machine-ip>:1935/live/captioned`. The link only works while a
   session is running, starting about 7 s after it begins.
+  For a TelVue on another network, forward TCP 1935 to this machine and run
+  mediamtx with `server/scratch/mediamtx.public.yml` instead: outsiders can then
+  only read that one stream.
 - **Destination, SRT:** the HyperCaster listens, so add a Live Stream of type SRT
   with a port there, then use `srt://<telvue-ip>:<port>` here.
 - **Destination, RTMP push:** `rtmp://<telvue-ip>/telvue-rtmp/<stream-name>`.
