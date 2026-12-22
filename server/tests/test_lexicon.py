@@ -1,47 +1,7 @@
-import json
-import os
-import tempfile
 import unittest
 from datetime import date
 
-from microcaption.asr.lexicon import live_from_config
 from tools.lexicon.build import _allowed, _plain, verify
-from tools.lexicon.hear import compare
-from tools.lexicon.measure import differences
-
-
-class TestLoading(unittest.TestCase):
-    def _load(self, content):
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, 'town.json')
-            with open(path, 'w') as f:
-                f.write(content)
-            return live_from_config({'lexicon': path})
-
-    def test_live_part_only(self):
-        live = {'phrases': ['Byam'], 'common': [], 'strength': 0.5}
-        self.assertEqual(self._load(json.dumps({'terms': [], 'live': live})), live)
-
-    def test_unset_missing_untested_or_broken_file_never_raises(self):
-        self.assertEqual(live_from_config({}), {})
-        self.assertEqual(live_from_config({'lexicon': '/no/such/file'}), {})
-        for bad in ('{', '[]', '{"terms": []}', '{"live": {"phrases": 3, "strength": 1}}'):
-            self.assertEqual(self._load(bad), {})
-
-
-class TestHearing(unittest.TestCase):
-    before = {'Vinal Square': ['We have an update tonight on vinnel square, and then we will move on.',
-                               'Thank you. The next item is about Vinal Square.'],
-              'Select Board': ['We have an update tonight on select board, and then we will move on.',
-                               'Thank you. The next item is about the select board.']}
-
-    def test_repairs_and_breaks(self):
-        after = {'Vinal Square': [self.before['Vinal Square'][0].replace('vinnel', 'Vinal'),
-                                  self.before['Vinal Square'][1]],
-                 'Select Board': ['We have an update tonight on Select Board of Transp',
-                                  'Thank you. The next item is about Select Bored.']}
-        self.assertEqual(compare(self.before, after),
-                         {'fixed': 1, 'name_lost': 1, 'sentence_cut': 1, 'gain': -9})
 
 
 class TestVerify(unittest.TestCase):
@@ -92,12 +52,12 @@ class TestVerify(unittest.TestCase):
         self.assertFalse(_allowed('Byam Academy', known, ordinary))
 
 
-class TestDifferences(unittest.TestCase):
-    def test_wording_only(self):
-        before = [[0.0, 1.0, 'The Biome School roof.'], [5.0, 6.0, 'Thank you.']]
-        after = [[0.0, 1.0, 'The Byam School roof'], [5.0, 6.0, 'thank you.']]
-        diffs = differences(before, after)
-        self.assertEqual([(d['before'], d['after']) for d in diffs], [('Biome', 'Byam')])
+class TestMenus(unittest.TestCase):
+    def test_a_name_in_every_menu_does_not_count_as_common(self):
+        docs = {f'https://town.gov/{i}': 'Oak School\nPage %d' % i for i in range(12)}
+        docs['https://town.gov/news'] = 'Oak School\nThe Oak School roof'
+        kept = verify([{'term': 'Oak School', 'kind': 'school'}], docs, set())
+        self.assertEqual(kept[0]['documents'], 1)
 
 
 if __name__ == '__main__':

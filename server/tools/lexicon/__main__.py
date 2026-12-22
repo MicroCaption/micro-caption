@@ -24,16 +24,15 @@ def _limit_gpu() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog='tools/lexicon.sh', description=__doc__)
-    parser.add_argument('step', choices=['make', 'build', 'speak', 'hear', 'measure'],
-                        help='make = build, then hear; speak = only the voice clips for hear')
+    parser.add_argument('step', choices=['build', 'agenda', 'measure'])
     parser.add_argument('town', help='official spelling, e.g. Chelmsford')
     parser.add_argument('state', help='full name, e.g. Massachusetts')
-    parser.add_argument('--recording', help='measure: audio or video file of a meeting')
-    parser.add_argument('--strength', type=float, help='measure: try another strength')
-    parser.add_argument('--no-cuda-graphs', action='store_true',
-                        help="use the plain GPU decoding loop")
+    parser.add_argument('source', nargs='?', help='agenda: its web address or file; measure: a '
+                        'recording, or the .cues.json that an earlier measure saved')
     parser.add_argument('--model', default=DEFAULT_MODEL)
     args = parser.parse_args()
+    if args.step != 'build' and not args.source:
+        parser.error(f'{args.step} needs a source')
 
     slug = re.sub(r'[^a-z0-9]+', '-', args.town.lower()).strip('-')
     state = args.state.lower()
@@ -41,34 +40,25 @@ def main() -> None:
     lexicon = os.path.join(_SERVER, 'config', 'lexicons', f'{slug}.json')
     cache = os.path.join(_SERVER, 'logs', 'lexicon', slug)
     os.makedirs(cache, exist_ok=True)
-    with open(os.path.join(_SERVER, 'config', 'settings.yaml')) as f:
-        asr = yaml.safe_load(f)['asr']
-    if args.no_cuda_graphs:
-        asr['parakeet']['cuda_graphs'] = False
 
-    if args.step in ('make', 'build'):
+    if args.step == 'build':
         from tools.lexicon.build import build
         build(args.town, args.state, lexicon, cache, args.model)
-    if args.step == 'speak':
-        from tools.lexicon.hear import speak
-        speak(lexicon, cache)
-    if args.step in ('make', 'hear'):
-        from tools.lexicon.hear import hear
-        _limit_gpu()
-        hear(lexicon, cache, asr['parakeet'])
-    if args.step == 'measure':
-        if not args.recording:
-            parser.error('measure needs --recording')
+    elif args.step == 'agenda':
+        from microcaption.asr.names import agenda_path
+        from tools.lexicon.build import agenda
+        agenda(args.source, args.town, args.state, agenda_path(lexicon), cache, args.model)
+    else:
         from tools.lexicon.measure import measure
-        _limit_gpu()
+        with open(os.path.join(_SERVER, 'config', 'settings.yaml')) as f:
+            asr = yaml.safe_load(f)['asr']
         # Recordings are often all called audio.wav, so keep the folder's name too.
-        path = os.path.abspath(args.recording)
-        name = os.path.basename(os.path.dirname(path)) + '-' + os.path.splitext(
-            os.path.basename(path))[0]
-        if args.strength is not None:
-            name += f'-{args.strength}'
+        path = os.path.abspath(args.source)
+        name = '-'.join(path.removesuffix('.cues.json').split(os.sep)[-2:]).rsplit('.', 1)[0]
+        if not path.endswith('.json'):
+            _limit_gpu()
         out = os.path.join(cache, f'measure-{name}.json')
-        measure(path, lexicon, out, asr, args.model, args.strength)
+        measure(path, lexicon, out, asr, args.model)
         print(f'Details: {out}')
 
 

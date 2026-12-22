@@ -9,13 +9,13 @@ Builds a town's lexicon from public sources. The only input is the town's name.
               payroll tables, former officials and streets elsewhere are dropped
   5. refine   Claude merges duplicates and writes how each name is said aloud
 
-Every kept term records the pages it came from. `hear` then decides what the
-speech model should listen for; until it has run, the lexicon has no live effect.
+Every kept term records the pages it came from.
 """
 
 import json
 import os
 import re
+import subprocess
 import time
 import unicodedata
 import urllib.parse
@@ -238,6 +238,19 @@ def _outdated(url: str, text: str) -> bool:
     return bool(years) and max(years) < now - 2
 
 
+def _without_menus(docs: dict[str, str]) -> dict[str, str]:
+    """Drop lines that a third of a site's pages repeat, such as menus."""
+    pages, seen = defaultdict(int), defaultdict(int)
+    for url, text in docs.items():
+        pages[site(url)] += 1
+        for line in set(text.splitlines()):
+            seen[site(url), line] += 1
+    return {url: '\n'.join(line for line in text.splitlines()
+                           if pages[site(url)] < 10
+                           or seen[site(url), line] * 3 < pages[site(url)])
+            for url, text in docs.items()}
+
+
 def verify(terms: list[dict], docs: dict[str, str], streets: set[str]) -> list[dict]:
     """
     Keep names that are literally in the sources, with where and how often.
@@ -248,6 +261,8 @@ def verify(terms: list[dict], docs: dict[str, str], streets: set[str]) -> list[d
     """
     flat = {url: _flat(text) for url, text in docs.items()}
     old = {url for url, text in docs.items() if _outdated(url, text)}
+    # How often a name is really used, not just listed in a page's menu.
+    used = {url: _flat(text) for url, text in _without_menus(docs).items()}
     # Where every name is on a line without a dollar amount.
     unpaid = {url: _flat('\n'.join(line for line in text.splitlines()
                                    if not _MONEY.search(line))) for url, text in docs.items()}
@@ -272,7 +287,9 @@ def verify(terms: list[dict], docs: dict[str, str], streets: set[str]) -> list[d
             continue
         # Prefer "Vinal Square" to "VINAL SQUARE", then the commonest and fullest.
         term = max(group['forms'], key=lambda f: (not f.isupper(), group['forms'][f], len(f)))
-        kept.append({'term': term, 'kind': kind, 'documents': len(where), 'sources': where[:3]})
+        uses = sum(any(_flat(form) in used[url] for form in group['forms']) for url in where)
+        kept.append({'term': term, 'kind': kind, 'documents': max(1, uses),
+                     'sources': where[:3]})
     return kept
 
 
@@ -387,6 +404,32 @@ def build(town: str, state: str, out: str, cache: str, model: str) -> None:
         'credits': 'Street and place names © OpenStreetMap contributors, ODbL.',
         'documents': sorted(docs), 'terms': result})
     print(f'Wrote {len(result)} terms to {out}')
+
+
+def agenda(source: str, town: str, state: str, out: str, cache: str, model: str) -> None:
+    """Names on one meeting's agenda, which then need less proof than others."""
+    if os.path.exists(source):
+        with open(source, 'rb') as f:
+            body = f.read()
+        text = (subprocess.run(['pdftotext', '-layout', source, '-'], capture_output=True,
+                               check=True).stdout if body[:5] == b'%PDF-' else body)
+        text = text.decode('utf-8', 'replace')
+    else:
+        text = get(source, cache)['text']
+    prompt = f"""This is the agenda of a public meeting in {town}, {state}. List every proper name and
+acronym that will be spoken: people, streets, places, businesses, firms, boards, projects and programs.
+Give the forms people say aloud, capitalised as a caption should read: for a person the full name, and
+the surname if it is distinctive; for places and firms the everyday short form too. Expand "Rd" to
+"Road". Leave out everyday words and street numbers.
+{_UNTRUSTED}
+
+{text[:60_000]}"""
+    names = ask(prompt, obj(names=arr(STR)), model=model, cache=cache)['names']
+    words = set(_flat(text).split()) | {*_SUFFIX.values(), 'and'}
+    ordinary = ordinary_words()
+    names = [n for n in dict.fromkeys(map(_plain, names)) if _allowed(n, words, ordinary)]
+    save(out, {'source': source, 'names': names})
+    print(f'Wrote {len(names)} names to {out}')
 
 
 def save(path: str, lexicon: dict) -> None:

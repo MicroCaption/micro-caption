@@ -7,7 +7,7 @@ from typing import Callable, List, Optional, Tuple
 
 import numpy as np
 
-from .lexicon import live_from_config
+from .names import fixer_from_config
 from .vad import EnergyVAD
 from ..io.base import AudioChunk
 from ..monitor.latency import LatencyMonitor
@@ -139,7 +139,6 @@ class SharedASRBackend:
         self._preload_fallback = bool(config.get('preload_fallback', True))
         self._recovery_interval = float(
             config.get('parakeet', {}).get('recovery_interval_sec', 8.0))
-        self._live_lexicon = live_from_config(config)
         self._parakeet = None
         self._whisper = None
         self._active = None
@@ -172,7 +171,7 @@ class SharedASRBackend:
 
     def _load_parakeet(self):
         from .parakeet_backend import ParakeetBackend
-        b = ParakeetBackend({**self._config.get('parakeet', {}), **self._live_lexicon})
+        b = ParakeetBackend(self._config.get('parakeet', {}))
         b.load()
         return b
 
@@ -201,23 +200,6 @@ class SharedASRBackend:
     def transcribe_words(self, samples: np.ndarray) -> list:
         """Word-level transcription, serialised through the shared GPU lock."""
         return self._call('transcribe_words', samples, [])
-
-    @property
-    def merger(self):
-        return getattr(self._active, 'merger', None)
-
-    def favoured_words(self, samples: np.ndarray) -> list:
-        """The pass that listens for local names; captions go on without it."""
-        backend = self._active
-        if getattr(backend, 'merger', None) is None:
-            return []
-        try:
-            with self._lock:
-                return backend.favoured_words(samples)
-        except Exception as exc:
-            print(f'[ASR] ⚠ no longer listening for local names ({exc!r})')
-            backend.merger = None
-            return []
 
     def _call(self, method: str, samples: np.ndarray, empty):
         backend = self._active
@@ -328,6 +310,7 @@ class ASRPipeline:
         # incoming audio and not released for display until they age out of it.
         self._review_delay: float = config.get('review_delay', 2.5)
         self._last_word: str = ''   # for cross-fragment de-duplication
+        self._names = fixer_from_config(config)   # local names; None without a lexicon
 
         self._vad = EnergyVAD(
             rms_threshold=config.get('vad_rms_threshold', 1e-4),
@@ -428,33 +411,34 @@ class ASRPipeline:
         if self._caption_cb:
             self._caption_cb(result)
 
-    def _with_names(self, ready: List[Word], tail: List[Word], buf: np.ndarray,
-                    offset: float, hold: bool) -> Tuple[List[Word], List[Word]]:
+    def _with_names(self, ready: List[Word], tail: List[Word],
+                    hold: bool) -> Tuple[List[Word], List[Word]]:
         """
-        Put local names into words that are about to be shown.
+        Correct local names in words that are about to be shown.
 
         Returns (words to show, words to keep back). A name that runs on into
         `tail`, the words not yet final, is kept back whole if `hold` is set.
-        The agreement loop never sees any of this: it works on plain words
-        only, so names cannot change how the rest is heard.
+        The agreement loop never sees a correction, so names can't change how
+        the rest is heard.
         """
-        merger = getattr(self._primary, 'merger', None)
-        if merger is None or not ready:
+        if self._names is None or not ready:
             return ready, []
-        favoured = [(t, s + offset, e + offset)
-                    for t, s, e in self._primary.favoured_words(buf)
-                    if e + offset > ready[0][0]]
-        plain = [(t, s, e) for s, e, t in ready + tail]
         shown: List[Word] = []
         done = 0
-        for lo, hi, words in merger.swaps(plain, favoured):
+        try:
+            swaps = self._names.swaps(ready + tail)
+        except Exception as exc:
+            print(f'[Names] ⚠ switched off ({exc!r})')
+            self._names = None
+            return ready, []
+        for lo, hi, words in swaps:
             if lo >= len(ready):
                 break
             if hi > len(ready):
                 if hold:
                     return shown + ready[done:lo], ready[lo:]
                 break
-            shown += ready[done:lo] + [(s, e, t) for t, s, e in words]
+            shown += ready[done:lo] + words
             done = hi
         return shown + ready[done:], []
 
@@ -526,7 +510,7 @@ class ASRPipeline:
 
             # Waiting for the end of a name may cost one step, never more.
             hold = not (kept or utterance_end or overflow)
-            shown, kept = self._with_names(kept + committed, hyp.buffer, buf, offset, hold)
+            shown, kept = self._with_names(kept + committed, hyp.buffer, hold)
             if shown:
                 self._emit(shown)
 
