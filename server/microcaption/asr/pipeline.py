@@ -488,6 +488,13 @@ class ASRPipeline:
                 # left-context; discard the rest to bound inference cost.
                 keep_from = hyp.last_committed_time - self._context_duration
                 cut = int((keep_from - offset) * sr)
+                if overflow:
+                    # flush_final() left nothing pending, so only the context
+                    # tail is still needed. Sound without words (music, noise)
+                    # commits nothing, so the cut above never moves for it and
+                    # the buffer would grow until the GPU runs out of memory.
+                    cut = max(cut, len(buf) - max(self._min_chunk_samples,
+                                                  int(self._context_duration * sr)))
                 if cut > 0:
                     buf = buf[cut:]
 
