@@ -49,10 +49,12 @@ def _bootstrap_cuda_libs() -> None:
     os.environ['PYTHONUNBUFFERED'] = '1'
     os.execve(sys.executable, [sys.executable, '-u'] + sys.argv, os.environ)
 
-_bootstrap_cuda_libs()
+if __name__ == '__main__':   # importing this file must not restart Python
+    _bootstrap_cuda_libs()
 # ─────────────────────────────────────────────────────────────────────────────
 
 import argparse
+import json
 import signal
 import threading
 import time
@@ -75,7 +77,36 @@ def load_config(path: str) -> dict:
     with open(path) as f:
         cfg = yaml.safe_load(f)
     _apply_env_overrides(cfg)
+    _load_caption_style(cfg)
     return cfg
+
+
+# Caption size and box last applied on the dashboard, used for new sessions.
+_STYLE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           'config', 'caption_style.json')
+
+
+def _load_caption_style(cfg: dict) -> None:
+    try:
+        with open(_STYLE_FILE) as f:
+            style = json.load(f)
+        saved = {'size': int(style['size']),
+                 'box': ','.join(str(float(style[k])) for k in 'xywh')}
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f'[Main] ignoring saved caption style: {exc!r}')
+        return
+    cfg.setdefault('io', {}).setdefault('burn_in', {}).update(saved)
+
+
+def _save_caption_style(cfg: dict, style: dict) -> None:
+    """Remember an applied style for the next session, also after a restart."""
+    tmp = _STYLE_FILE + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(style, f)
+    os.replace(tmp, _STYLE_FILE)
+    _load_caption_style(cfg)
 
 
 def _apply_env_overrides(cfg: dict) -> None:
@@ -83,8 +114,6 @@ def _apply_env_overrides(cfg: dict) -> None:
         'MC_IO_ADAPTER':           ('io', 'adapter'),
         'MC_ASR_PRIMARY':          ('asr', 'primary'),
         'MC_OUTPUT_WEBVTT_PORT':   ('output', 'webvtt', 'port'),
-        'MC_CAPTION_POSITION':     ('io', 'burn_in', 'position'),
-        'MC_CAPTION_MARGIN':       ('io', 'burn_in', 'margin_percent'),
         'MC_ALSA_DEVICE':          ('io', 'alsa', 'device'),
         'MC_AUTH_CLIENT_ID':       ('auth', 'google_client_id'),
         'MC_AUTH_CLIENT_SECRET':   ('auth', 'google_client_secret'),
@@ -479,6 +508,7 @@ def main() -> None:
             auth_cfg=cfg.get('auth', {}),
             start_callback=start_session,
             stop_callback=stop_session,
+            style_callback=lambda style: _save_caption_style(cfg, style),
             metrics_provider=_metrics_provider,
             gpu_provider=gpu_monitor.snapshot,
             config_snapshot=cfg,

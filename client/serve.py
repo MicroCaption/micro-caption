@@ -63,5 +63,6 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 print(f'Client dev server: http://localhost:{PORT}/')
 print(f'API expected at:   http://localhost:8765/ (start with server/run.sh)')
 
-with http.server.HTTPServer(('', PORT), Handler) as srv:
+# Threading: browsers hold idle connections open, which would block the rest.
+with http.server.ThreadingHTTPServer(('', PORT), Handler) as srv:
     srv.serve_forever()

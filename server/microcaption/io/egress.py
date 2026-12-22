@@ -16,6 +16,7 @@ Recipe notes (proven in server/scratch/egress_spike.py):
     captions never drift from the picture.
 """
 import collections
+import math
 import queue as _queue
 import threading
 import time
@@ -27,7 +28,8 @@ import numpy as np
 
 import gi
 gi.require_version('Gst', '1.0')
-from gi.repository import Gst, GLib
+gi.require_version('GstVideo', '1.0')
+from gi.repository import Gst, GstVideo, GLib
 
 from ..caption.burnin import BurnInCaptions
 from ..caption.packetizer_608 import FRAME_NULL
@@ -230,16 +232,14 @@ class EgressPipeline:
         self.injector = injector
         self.burnin = burnin
         self._overlay_text = ''
-        family, _, size = self._cfg.get(
-            'font', 'DejaVu Sans Bold 18').rpartition(' ')
-        self._font_family = family
-        self._max_chars = int(self._cfg.get('max_chars', 32))
-        self._style = {
-            'size': int(size),
-            'position': self._cfg.get('position', 'bottom'),
-            'margin_percent': float(self._cfg.get('margin_percent', 8)),
-        }
-        self._frame_height = 0
+        self._font_family = self._cfg.get('font', 'DejaVu Sans Bold')
+        box = self._cfg.get('box', '10,75,80,17')
+        self._style = self._fit_style(
+            int(self._cfg.get('size', 18)), *(float(v) for v in str(box).split(',')))
+        self._frame_size = (0, 0)
+        self._last_frame: Optional[Gst.Sample] = None
+        self._preview_lock = threading.Lock()
+        self._preview = (None, b'')   # (frame it was made from, JPEG)
         self._delay_lock = threading.Lock()
         self._delay_armed = False
 
@@ -491,7 +491,7 @@ class EgressPipeline:
         vdelay = self._mk('clocksync', 'vdelay')
         overlay = self._mk(
             'textoverlay', 'burnin',
-            halignment='left', line_alignment='left',
+            halignment='left', valignment='bottom', line_alignment='left',
             wrap_mode='none', shaded_background=True, shading_value=170,
             draw_shadow=False)
         for el in (hold, vdelay, overlay):
@@ -508,28 +508,41 @@ class EgressPipeline:
         vdelay.get_static_pad('src').add_probe(
             Gst.PadProbeType.BUFFER | Gst.PadProbeType.EVENT_DOWNSTREAM,
             self._on_burnin_frame, overlay)
+        overlay.get_static_pad('src').add_probe(
+            Gst.PadProbeType.BUFFER, self._keep_frame)
 
-    # Limits keep two rows readable and inside the picture.
-    _STYLE_LIMITS = {'size': (10, 32), 'margin_percent': (2, 60)}
+    # Text metrics for DejaVu Sans Bold, as a share of picture width per point
+    # of size. The character width is for a wide line, so rows rarely overrun.
+    _CHAR_W, _ROW_H = 0.0014, 0.0025
+    _MIN_CHARS = 12
+    _SIZES = (10, 32)
+
+    @classmethod
+    def _fit_style(cls, size: int, x: float, y: float, w: float,
+                   h: float) -> dict:
+        """A size and box (in % of the picture) that hold at least one readable
+        row and lie inside the picture."""
+        size = max(cls._SIZES[0], min(cls._SIZES[1], size))
+        # Row height is a share of width; 16:9 turns it into a share of height.
+        w = min(100.0, max(w, 100 * cls._CHAR_W * size * cls._MIN_CHARS))
+        h = min(100.0, max(h, 100 * cls._ROW_H * size * 16 / 9))
+        x = max(0.0, min(100 - w, x))
+        y = max(0.0, min(100 - h, y))
+        return {'size': size, 'x': round(x, 2), 'y': round(y, 2),
+                'w': round(w, 2), 'h': round(h, 2)}
 
     @property
     def caption_style(self) -> dict:
         return dict(self._style)
 
-    def set_caption_style(self, size=None, position=None,
-                          margin_percent=None) -> dict:
-        """Restyle burnt-in captions while the feed runs. Out-of-range numbers
-        are clamped. Returns the style now in effect."""
-        if position is not None and position not in ('top', 'bottom'):
-            raise ValueError('position must be top or bottom')
-        style = dict(self._style)
-        if position is not None:
-            style['position'] = position
-        for key, value in (('size', size), ('margin_percent', margin_percent)):
-            if value is not None:
-                lo, hi = self._STYLE_LIMITS[key]
-                style[key] = max(lo, min(hi, type(style[key])(value)))
-        self._style = style
+    def set_caption_style(self, **change) -> dict:
+        """Change size, x, y, w or h of burnt-in captions while the feed runs.
+        The box is adjusted if it can't hold a row. Returns the style in effect."""
+        style = {**self._style, **change}
+        if not all(math.isfinite(v) for v in style.values()):
+            raise ValueError('caption box and size must be numbers')
+        style['size'] = int(style['size'])
+        self._style = self._fit_style(**style)
         overlay = (self._pipeline.get_by_name('burnin')
                    if self._pipeline else None)
         if overlay is not None:
@@ -537,16 +550,48 @@ class EgressPipeline:
         return self.caption_style
 
     def _apply_style(self, overlay: Gst.Element) -> None:
-        style = self._style
-        overlay.set_property('font-desc',
-                             f"{self._font_family} {style['size']}")
-        Gst.util_set_object_arg(overlay, 'valignment', style['position'])
-        if self._frame_height:
-            overlay.set_property(
-                'ypad', int(self._frame_height * style['margin_percent'] / 100))
-        # 32 characters fill the safe width at about size 20.
-        self.burnin.set_max_chars(
-            min(self._max_chars, 32 * 20 // style['size']))
+        st = self._style
+        width, height = self._frame_size
+        rows = 1
+        if width:
+            row_h = self._ROW_H * st['size'] * width
+            rows = max(1, int(height * st['h'] / 100 / row_h + 0.01))
+        chars = int(st['w'] / 100 / (self._CHAR_W * st['size']) + 0.01)
+        overlay.set_property('font-desc', f"{self._font_family} {st['size']}")
+        overlay.set_property('xpad', int(width * st['x'] / 100))
+        # Rows roll up from the bottom of the box.
+        overlay.set_property(
+            'ypad', int(height * (100 - st['y'] - st['h']) / 100))
+        self.burnin.set_layout(rows, chars)
+
+    # ── dashboard preview ─────────────────────────────────────────────────────
+    def _keep_frame(self, pad, info) -> Gst.PadProbeReturn:
+        # Only a reference is kept. The JPEG is made in the caller's thread, so
+        # a preview can never hold up the feed.
+        self._last_frame = Gst.Sample.new(
+            info.get_buffer(), pad.get_current_caps(), None, None)
+        return Gst.PadProbeReturn.OK
+
+    def preview_jpeg(self) -> Optional[bytes]:
+        """The picture going out now, captions included. None before the first
+        frame."""
+        with self._preview_lock:
+            frame = self._last_frame
+            if frame is not None and frame is not self._preview[0]:
+                try:
+                    out = GstVideo.video_convert_sample(
+                        frame, Gst.Caps.from_string(
+                            'image/jpeg,width=640,height=360'), 2 * Gst.SECOND)
+                except GLib.Error as exc:
+                    print(f'[Preview] {exc}')
+                    return None
+                buf = out.get_buffer()
+                self._preview = (frame, buf.extract_dup(0, buf.get_size()))
+            return self._preview[1] or None
+
+    @property
+    def captions_on_screen(self) -> bool:
+        return bool(self._overlay_text)
 
     def _arm_delay(self, _pad, info, seg: dict) -> Gst.PadProbeReturn:
         """On the first buffer of either stream, fix the hold-back for both.
@@ -586,9 +631,8 @@ class EgressPipeline:
             ev = info.get_event()
             if ev is not None and ev.type == Gst.EventType.CAPS:
                 st = ev.parse_caps().get_structure(0)
-                # 10% side margin, 8% top/bottom by default: inside title-safe.
-                overlay.set_property('xpad', st.get_int('width')[1] // 10)
-                self._frame_height = st.get_int('height')[1]
+                self._frame_size = (st.get_int('width')[1],
+                                    st.get_int('height')[1])
                 self._apply_style(overlay)
             return Gst.PadProbeReturn.OK
         # Words carry the source's own timestamps (see _on_asr_sample), so they

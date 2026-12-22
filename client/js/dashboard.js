@@ -11,31 +11,6 @@ function dotClass(status){
     :status==='ended'?'dot-ended':'dot-error';
 }
 
-// Live controls for captions drawn into the picture. They act on the running
-// feed without restarting it.
-function styleHtml(s){
-  const id=escH(s.id);
-  const btn=(label,title,change)=>
-    `<button type="button" title="${title}" onclick="styleSess('${id}',${change})">${label}</button>`;
-  return `<div class="card-style"><span>Captions <b class="style-size">${s.caption_style.size}</b></span>`+
-    btn('A&minus;','Smaller',"{size:-1}")+btn('A+','Larger',"{size:1}")+
-    btn('&#8593;','Move up',"{up:2}")+btn('&#8595;','Move down',"{up:-2}")+'</div>';
-}
-const _styles={};
-async function styleSess(id,{size=0,up=0}){
-  const st=_styles[id];
-  if(!st)return;
-  const body=new URLSearchParams(size
-    ?{size:st.size+size}
-    :{margin_percent:st.margin_percent+(st.position==='top'?-up:up)});
-  try{
-    const r=await fetch(API+'/api/session/'+id+'/caption-style',{method:'POST',body});
-    if(!r.ok)throw new Error((await r.json()).error);
-    _styles[id]=await r.json();
-  }catch(e){alert('Could not change the captions: '+e.message);}
-  refresh();
-}
-
 function cardHtml(s){
   const ended=s.status==='ended';
   const badge=s.source_type==='youtube'
@@ -73,7 +48,6 @@ function cardHtml(s){
 <div class="card-url">${escH(urlD)}</div>
 <div class="card-stats">${fmtUp(s.uptime_s)}&nbsp;&middot;&nbsp;${s.cue_count}&nbsp;cues</div>
 ${errHtml}${cueHtml}
-${!ended&&s.caption_style?styleHtml(s):''}
 <div class="card-footer">
   ${codeHtml}
   <div style="display:flex;gap:8px;align-items:center">
@@ -112,11 +86,6 @@ function _updateCard(card,s){
     _cards[s.id]=fresh;
     return;
   }
-  // The style is known only once the pipeline exists, after the card is drawn.
-  const sizeEl=card.querySelector('.style-size');
-  if(sizeEl&&s.caption_style)sizeEl.textContent=s.caption_style.size;
-  else if(s.caption_style&&s.status!=='ended')
-    card.querySelector('.card-footer').insertAdjacentHTML('beforebegin',styleHtml(s));
   const dot=card.querySelector('.dot');
   const lbl=card.querySelector('.card-status');
   const dotCls=dotClass(s.status);
@@ -170,9 +139,9 @@ async function refresh(){
       if(!liveIds.has(id)){_cards[id].remove();delete _cards[id];}
     }
     for(const s of data){
-      if(s.caption_style)_styles[s.id]=s.caption_style;
       if(_cards[s.id]){_updateCard(_cards[s.id],s);}
       else{_injectCard(grid,s);}
+      syncEditor(_cards[s.id],s);
     }
   }catch(e){}
 }

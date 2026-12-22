@@ -53,21 +53,33 @@ def test_sound_caption_gets_its_own_row():
     assert '[AUDIENCE LAUGHTER]\nso' in [t for _, t in run(cap, 0, 3)]
 
 
-def test_row_width_can_change_live():
+def test_layout_can_change_live():
     cap = BurnInCaptions({'max_chars': 32})
     cap.push('aaaa bbbb cccc', 0, 1)
     run(cap, 0, 1)
-    cap.set_max_chars(9)
+    cap.set_layout(2, 9)
+    assert cap.text_at(1) == 'aaaa bbbb\ncccc'
     cap.push('dddd eeee ffff', 1, 2)
-    assert run(cap, 1, 2.5)[-1][1].split('\n')[-1] == 'ffff'
+    assert run(cap, 1, 2.5)[-1][1] == 'cccc dddd\neeee ffff'
 
 
-def test_style_changes_are_clamped_and_checked():
+def test_nothing_is_wider_than_a_row():
+    cap = BurnInCaptions()
+    cap.set_layout(3, 12)
+    cap.push('[AUDIENCE LAUGHTER]', 0, 1)
+    cap.push('telecommunications', 1, 2)
+    assert all(len(l) <= 12 for _, t in run(cap, 0, 3) for l in t.split('\n'))
+
+
+def test_caption_box_stays_usable_and_inside_the_picture():
     pytest.importorskip('gi')
     from microcaption.io.egress import EgressPipeline
     eg = EgressPipeline('sdi://0', '/tmp/x.ts', {}, burnin=BurnInCaptions())
-    assert eg.set_caption_style(size=99)['size'] == 32
-    assert eg.set_caption_style(size=20, margin_percent=24) == {
-        'size': 20, 'position': 'bottom', 'margin_percent': 24.0}
+    assert eg.set_caption_style(size=20, x=5, y=50, w=60, h=30) == {
+        'size': 20, 'x': 5, 'y': 50, 'w': 60, 'h': 30}
+    st = eg.set_caption_style(size=99, x=95, y=-5, w=1, h=1)
+    assert st['size'] == 32 and st['y'] == 0
+    assert st['w'] > 50 and st['h'] > 14          # room for one readable row
+    assert st['x'] + st['w'] <= 100.01
     with pytest.raises(ValueError):
-        eg.set_caption_style(position='middle')
+        eg.set_caption_style(x=float('nan'))
