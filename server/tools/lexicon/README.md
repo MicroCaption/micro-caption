@@ -29,9 +29,9 @@ Names on the agenda are then preferred. The next session picks them up; no resta
 
 Just before words are shown, `microcaption/asr/names.py` replaces those that sound
 like a lexicon name. It works on text, so it uses no GPU. Ordinary words are only
-touched next to the rest of a name ("Biome School"). Names on the agenda, or in a
-tenth of the town's documents, need less proof than the others. If anything fails,
-captions carry on without the names.
+touched next to the rest of a name ("Biome School"). Names on the agenda, or common
+in the town's documents, are preferred over the others. If anything fails, captions
+carry on without the names.
 
 ## Checking it on a real meeting
 

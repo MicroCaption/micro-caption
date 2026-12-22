@@ -54,7 +54,7 @@ echo "=== [1/6] System packages ==="
 sudo apt-get update -qq
 sudo apt-get install -y \
     build-essential python3-dev cmake \
-    python3-venv \
+    python3-venv wamerican \
     python3-gi python3-gst-1.0 gstreamer1.0-python3-plugin-loader \
     gstreamer1.0-plugins-base \
     gstreamer1.0-plugins-good \
