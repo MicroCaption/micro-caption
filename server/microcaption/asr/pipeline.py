@@ -168,6 +168,7 @@ class SharedASRBackend:
         self._whisper = None
         self._active = None
         self._recovering = False
+        self._whisper_failed = False   # don't retry its load on every call
         self._running = True
         self.name = 'unloaded'
 
@@ -257,10 +258,18 @@ class SharedASRBackend:
 
     def _failover(self) -> None:
         with self._state_lock:
-            if self._whisper is None:
-                self._whisper = self._load_whisper()   # lazy (preload was off)
-            self._active = self._whisper
-            self.name = self._whisper.name
+            if self._whisper is None and not self._whisper_failed:
+                try:
+                    self._whisper = self._load_whisper()   # lazy (preload was off)
+                except Exception as exc:
+                    # Likely no GPU memory left. Captions pause until Parakeet
+                    # is back, but the worker thread must survive to resume.
+                    self._whisper_failed = True
+                    print(f'[ASR] Whisper failed to load ({exc}); '
+                          'no captions until Parakeet recovers')
+            if self._whisper is not None:
+                self._active = self._whisper
+                self.name = self._whisper.name
         self._start_recovery()
 
     def _start_recovery(self) -> None:
@@ -299,7 +308,8 @@ class SharedASRBackend:
                 self._active = fresh
                 self.name = fresh.name
                 self._recovering = False
-            print('[ASR] Parakeet recovered — switched back from Whisper')
+                self._whisper_failed = False
+            print('[ASR] Parakeet recovered — back in use')
             return
 
     def unload(self) -> None:

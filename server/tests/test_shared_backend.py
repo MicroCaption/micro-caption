@@ -134,6 +134,31 @@ class SupervisedBackendTest(unittest.TestCase):
         self.assertFalse(good.unloaded)
         sb.unload()
 
+    def test_captions_resume_when_whisper_cannot_load(self):
+        # Preload off and no room for Whisper: calls return empty, not raise,
+        # and Parakeet still comes back.
+        sb, pk0, _ = self._make(_FakeBackend('parakeet', [(' back', 0.0, 0.5)]))
+        sb._preload_fallback = False
+        sb._recovery_interval = 0.2
+        loads = []
+
+        def no_room():
+            loads.append(1)
+            raise RuntimeError('out of memory')
+        sb._load_whisper = no_room
+        sb.load()
+        pk0.fail = True
+        for _ in range(3):
+            self.assertEqual(sb.transcribe_words(_AUDIO), [])
+        self.assertEqual(len(loads), 1)
+        deadline = time.time() + 3.0
+        out = []
+        while time.time() < deadline and not out:
+            time.sleep(0.02)
+            out = sb.transcribe_words(_AUDIO)
+        self.assertEqual(out, [(' back', 0.0, 0.5)])
+        sb.unload()
+
     def test_supports_words_is_always_true(self):
         fresh = _FakeBackend('parakeet', [])
         sb, _, _ = self._make(fresh)
