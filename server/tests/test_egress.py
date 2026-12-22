@@ -75,6 +75,39 @@ def test_idle_frames_send_null_padding():
     inj.appsrc.pushed[0].unmap(mi)
 
 
+def _sent(inj):
+    out = []
+    for buf in inj.appsrc.pushed:
+        pair = bytes(buf.extract_dup(0, 2))
+        if tuple(pair) != FRAME_NULL:
+            out.append(''.join(chr(b & 0x7F) for b in pair))
+    return ''.join(c for c in ''.join(out) if c.isalpha())
+
+
+def test_timed_words_wait_for_their_picture():
+    inj = CaptionInjector({})
+    inj.appsrc = _FakeAppsrc()
+    inj.push_text('alpha bravo', 10.0, 12.0)
+    for i in range(30):
+        inj.emit_for_frame(i * inj._frame_dur, 9.0 + i / 30)
+    assert 'alpha' not in _sent(inj)
+    for i in range(30):
+        inj.emit_for_frame(i * inj._frame_dur, 10.0 + i / 31)
+    assert 'alpha' in _sent(inj) and 'bravo' not in _sent(inj)
+    for i in range(15):
+        inj.emit_for_frame(i * inj._frame_dur, 11.0 + i / 30)
+    assert 'bravo' in _sent(inj)
+
+
+def test_late_timed_words_are_sent_at_once():
+    inj = CaptionInjector({})
+    inj.appsrc = _FakeAppsrc()
+    inj.push_text('alpha bravo', 1.0, 2.0)
+    for i in range(20):
+        inj.emit_for_frame(i * inj._frame_dur, 8.0 + i / 30)
+    assert 'alpha' in _sent(inj) and 'bravo' in _sent(inj)
+
+
 def test_flood_is_capped():
     inj = CaptionInjector({'rollup_rows': 2})
     for _ in range(5000):
