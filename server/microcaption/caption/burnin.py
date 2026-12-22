@@ -30,6 +30,11 @@ class BurnInCaptions:
         self._break_next = False
         self._last_word_at = float('-inf')
 
+    def set_max_chars(self, n: int) -> None:
+        """Row width for words from now on; rows already shown keep theirs."""
+        with self._lock:
+            self._max_chars = n
+
     def push(self, text: str, start: float, end: float) -> None:
         """Queue a fragment spoken from *start* to *end* (stream seconds)."""
         text = ' '.join((text or '').split())

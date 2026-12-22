@@ -97,6 +97,12 @@ instead of embedding them, so they show on any receiver. Settings are under
     --data-urlencode dest=srt://<telvue-ip>:<port> -d captions=burn
   ```
 
+Caption size and height can be changed while the feed runs, with the buttons on
+the session's dashboard card or:
+```bash
+curl localhost:8765/api/session/<id>/caption-style -d size=22 -d margin_percent=24
+```
+
 A/V is held back `caption_delay_ms` (default 6.5 s) so words appear as they are
 spoken. If words show late, raise it. The TelVue adds its own delay on top.
 

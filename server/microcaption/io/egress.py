@@ -230,6 +230,16 @@ class EgressPipeline:
         self.injector = injector
         self.burnin = burnin
         self._overlay_text = ''
+        family, _, size = self._cfg.get(
+            'font', 'DejaVu Sans Bold 18').rpartition(' ')
+        self._font_family = family
+        self._max_chars = int(self._cfg.get('max_chars', 32))
+        self._style = {
+            'size': int(size),
+            'position': self._cfg.get('position', 'bottom'),
+            'margin_percent': float(self._cfg.get('margin_percent', 8)),
+        }
+        self._frame_height = 0
         self._delay_lock = threading.Lock()
         self._delay_armed = False
 
@@ -481,13 +491,12 @@ class EgressPipeline:
         vdelay = self._mk('clocksync', 'vdelay')
         overlay = self._mk(
             'textoverlay', 'burnin',
-            font_desc=self._cfg.get('font', 'DejaVu Sans Bold 18'),
-            halignment='left',
-            valignment=self._cfg.get('position', 'bottom'), line_alignment='left',
+            halignment='left', line_alignment='left',
             wrap_mode='none', shaded_background=True, shading_value=170,
             draw_shadow=False)
         for el in (hold, vdelay, overlay):
             p.add(el)
+        self._apply_style(overlay)
         head.link(hold)
         hold.link(vdelay)
         vdelay.link(overlay)
@@ -499,6 +508,45 @@ class EgressPipeline:
         vdelay.get_static_pad('src').add_probe(
             Gst.PadProbeType.BUFFER | Gst.PadProbeType.EVENT_DOWNSTREAM,
             self._on_burnin_frame, overlay)
+
+    # Limits keep two rows readable and inside the picture.
+    _STYLE_LIMITS = {'size': (10, 32), 'margin_percent': (2, 60)}
+
+    @property
+    def caption_style(self) -> dict:
+        return dict(self._style)
+
+    def set_caption_style(self, size=None, position=None,
+                          margin_percent=None) -> dict:
+        """Restyle burnt-in captions while the feed runs. Out-of-range numbers
+        are clamped. Returns the style now in effect."""
+        if position is not None and position not in ('top', 'bottom'):
+            raise ValueError('position must be top or bottom')
+        style = dict(self._style)
+        if position is not None:
+            style['position'] = position
+        for key, value in (('size', size), ('margin_percent', margin_percent)):
+            if value is not None:
+                lo, hi = self._STYLE_LIMITS[key]
+                style[key] = max(lo, min(hi, type(style[key])(value)))
+        self._style = style
+        overlay = (self._pipeline.get_by_name('burnin')
+                   if self._pipeline else None)
+        if overlay is not None:
+            self._apply_style(overlay)
+        return self.caption_style
+
+    def _apply_style(self, overlay: Gst.Element) -> None:
+        style = self._style
+        overlay.set_property('font-desc',
+                             f"{self._font_family} {style['size']}")
+        Gst.util_set_object_arg(overlay, 'valignment', style['position'])
+        if self._frame_height:
+            overlay.set_property(
+                'ypad', int(self._frame_height * style['margin_percent'] / 100))
+        # 32 characters fill the safe width at about size 23.
+        self.burnin.set_max_chars(
+            min(self._max_chars, 32 * 23 // style['size']))
 
     def _arm_delay(self, _pad, info, seg: dict) -> Gst.PadProbeReturn:
         """On the first buffer of either stream, fix the hold-back for both.
@@ -540,9 +588,8 @@ class EgressPipeline:
                 st = ev.parse_caps().get_structure(0)
                 # 10% side margin, 8% top/bottom by default: inside title-safe.
                 overlay.set_property('xpad', st.get_int('width')[1] // 10)
-                overlay.set_property('ypad', int(
-                    st.get_int('height')[1]
-                    * float(self._cfg.get('margin_percent', 8)) / 100))
+                self._frame_height = st.get_int('height')[1]
+                self._apply_style(overlay)
             return Gst.PadProbeReturn.OK
         # Words carry the source's own timestamps (see _on_asr_sample), so they
         # match the picture however unevenly the source was delivered.

@@ -328,6 +328,11 @@ class _Handler(BaseHTTPRequestHandler):
             if self._require_auth() is None: return
             self._post_stop(parts[2])
 
+        elif (parts[:2] == ['api', 'session'] and len(parts) == 4
+                and parts[3] == 'caption-style'):
+            if self._require_auth() is None: return
+            self._post_caption_style(parts[2])
+
         elif path == '/api/queue':
             if (email := self._require_auth()) is None: return
             self._post_queue_add(email)
@@ -362,6 +367,26 @@ class _Handler(BaseHTTPRequestHandler):
             'session_id': session_id,
             'player_url': f'/player?id={session_id}',
         })
+
+    def _post_caption_style(self, session_id: str) -> None:
+        """Restyle a live burnt-in session: size, position, margin_percent."""
+        length = int(self.headers.get('Content-Length', 0))
+        params = urllib.parse.parse_qs(
+            self.rfile.read(length).decode(errors='replace'))
+        sess = _Handler._session_registry.get(session_id)
+        if not sess or getattr(sess, 'burnin', None) is None or not sess.adapter:
+            self._send_json({'error': 'no burnt-in session with that id'}, 404)
+            return
+        try:
+            style = sess.adapter.set_caption_style(
+                size=float(params['size'][0]) if 'size' in params else None,
+                position=params.get('position', [None])[0],
+                margin_percent=(float(params['margin_percent'][0])
+                                if 'margin_percent' in params else None))
+        except (ValueError, OverflowError) as exc:
+            self._send_json({'error': str(exc)}, 400)
+            return
+        self._send_json(style)
 
     def _post_stop(self, session_id: str) -> None:
         cb = _Handler.stop_callback
@@ -411,6 +436,10 @@ class _Handler(BaseHTTPRequestHandler):
                 'status': s.status,
                 'error': s.error or None,
                 'code': s.code,
+                'caption_style': (
+                    s.adapter.caption_style
+                    if getattr(s, 'burnin', None) is not None and s.adapter
+                    else None),
             })
         return json.dumps(data)
 
