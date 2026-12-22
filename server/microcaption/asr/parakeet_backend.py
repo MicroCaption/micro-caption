@@ -36,7 +36,11 @@ class ParakeetBackend:
         # NeMo is extremely chatty at INFO; quiet it so it doesn't drown the logs.
         logging.getLogger('nemo_logger').setLevel(logging.ERROR)
         import nemo.collections.asr as nemo_asr  # type: ignore
-        self._model = nemo_asr.models.ASRModel.from_pretrained(model_name=self._model_name)
+        # Load through system memory: loading straight to the GPU briefly holds
+        # two copies there, which can starve whatever else is using it.
+        import torch
+        self._model = nemo_asr.models.ASRModel.from_pretrained(
+            model_name=self._model_name, map_location=torch.device('cpu'))
         self._model = self._model.to(self._device)
         self._model.eval()
         if self._phrases and self._boost > 0:

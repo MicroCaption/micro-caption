@@ -12,7 +12,14 @@ sys.path.insert(0, _SERVER)
 
 from tools.lexicon.ai import DEFAULT_MODEL  # noqa: E402
 
+_GPU_GIB = 4.5   # enough for Parakeet; leaves room for a live MicroCap beside it
 _STATES = {'massachusetts': 'ma', 'new hampshire': 'nh'}
+
+
+def _limit_gpu() -> None:
+    import torch
+    total = torch.cuda.get_device_properties(0).total_memory
+    torch.cuda.set_per_process_memory_fraction(min(1.0, _GPU_GIB * 2**30 / total))
 
 
 def main() -> None:
@@ -44,11 +51,13 @@ def main() -> None:
         build(args.town, args.state, lexicon, cache, args.model)
     if args.step in ('make', 'hear'):
         from tools.lexicon.hear import hear
+        _limit_gpu()
         hear(lexicon, cache, asr['parakeet'])
     if args.step == 'measure':
         if not args.recording:
             parser.error('measure needs --recording')
         from tools.lexicon.measure import measure
+        _limit_gpu()
         name = os.path.splitext(os.path.basename(args.recording))[0]
         name = '-'.join([name, str(asr['parakeet']['boost_strength']),
                          *(f'no-{kind}' for kind in args.without)])
