@@ -60,8 +60,19 @@ def _speak(phrases: list[str], folder: str) -> dict[str, list[str]]:
 
 
 def _transcribe(backend, clips: dict[str, list[str]]) -> dict[str, list[str]]:
-    return {phrase: [''.join(w[0] for w in backend.transcribe_words(_read(path))) for path in paths]
-            for phrase, paths in clips.items()}
+    def text(path):
+        audio = _read(path)
+        words = backend.transcribe_words(audio)
+        if backend.merger is not None:
+            words = backend.merger.merge(words, backend.favoured_words(audio))
+        return ''.join(w[0] for w in words)
+    return {phrase: [text(path) for path in paths] for phrase, paths in clips.items()}
+
+
+def _common(lexicon: dict) -> list[str]:
+    """Names found in a tenth of the town's documents, or more."""
+    enough = len(lexicon['documents']) / 10
+    return [s for t in lexicon['terms'] if t['documents'] >= enough for s in t['say']]
 
 
 def _right(phrase: str, text: str) -> bool:
@@ -115,6 +126,7 @@ def hear(path: str, cache: str, parakeet: dict) -> None:
     with open(path, encoding='utf-8') as f:
         lexicon = json.load(f)
     phrases = _phrases(lexicon)
+    common = _common(lexicon)
     choose, check = _samples(phrases)
     clips = _speak(choose + check, os.path.join(cache, 'clips'))
     backend = ParakeetBackend(parakeet)
@@ -123,22 +135,22 @@ def hear(path: str, cache: str, parakeet: dict) -> None:
 
     trials = []
     for strength in STRENGTHS:
-        backend.boost(phrases, strength)
+        backend.boost(phrases, strength, common)
         result = compare(before, _transcribe(backend, {p: clips[p] for p in choose}))
         trials.append({'strength': strength, **result})
         print(trials[-1])
     best = max(trials, key=lambda t: t['gain'])
-    backend.boost(phrases, best['strength'])
+    backend.boost(phrases, best['strength'], common)
     after = _transcribe(backend, {p: clips[p] for p in check})
     backend.unload()
 
     checked = compare(before, after)
-    live = {'phrases': [], 'strength': 0.0}
+    live = {'phrases': [], 'common': [], 'strength': 0.0}
     if min(best['gain'], checked['gain']) > 0:
-        live = {'phrases': phrases, 'strength': best['strength']}
+        live = {'phrases': phrases, 'common': common, 'strength': best['strength']}
     save(path, {**lexicon, 'live': live})
     summary = {
-        'names': len(phrases), 'trials': trials, 'chosen': best['strength'],
+        'names': len(phrases), 'common': len(common), 'trials': trials, 'chosen': best['strength'],
         'live': bool(live['phrases']), 'check': checked,
         'check_clips': len(check) * len(VOICES),
         'check_right_before': sum(_right(p, t) for p in check for t in before[p]),

@@ -29,17 +29,24 @@ def _audio(path: str) -> np.ndarray:
 
 
 class _Timed:
-    """Passes calls to a backend and keeps how long each one took."""
+    """Passes calls to a backend and keeps how long each pass took in all."""
 
     supports_words = True
 
     def __init__(self, backend) -> None:
-        self._backend, self.name, self.ms = backend, backend.name, []
+        self._backend, self.name, self.merger = backend, backend.name, backend.merger
+        self.ms: list[float] = []
 
     def transcribe_words(self, samples):
         t0 = time.monotonic()
         words = self._backend.transcribe_words(samples)
         self.ms.append((time.monotonic() - t0) * 1000)
+        return words
+
+    def favoured_words(self, samples):
+        t0 = time.monotonic()
+        words = self._backend.favoured_words(samples)
+        self.ms[-1] += (time.monotonic() - t0) * 1000
         return words
 
 
@@ -152,7 +159,7 @@ def measure(recording: str, lexicon_path: str, out: str, asr: dict, model: str,
         before = transcribe(recording, asr, backend)
         with open(saved, 'w', encoding='utf-8') as f:
             json.dump(before, f)
-    backend.boost(live['phrases'], live['strength'])
+    backend.boost(live['phrases'], live['strength'], live['common'])
     after = transcribe(recording, asr, backend)
     backend.unload()
     diffs = differences(before['cues'], after['cues'])

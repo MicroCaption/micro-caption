@@ -19,7 +19,7 @@ class TestLoading(unittest.TestCase):
             return live_from_config({'lexicon': path})
 
     def test_live_part_only(self):
-        live = {'phrases': ['Byam'], 'strength': 0.5}
+        live = {'phrases': ['Byam'], 'common': [], 'strength': 0.5}
         self.assertEqual(self._load(json.dumps({'terms': [], 'live': live})), live)
 
     def test_unset_missing_untested_or_broken_file_never_raises(self):

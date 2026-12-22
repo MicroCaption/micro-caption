@@ -202,6 +202,23 @@ class SharedASRBackend:
         """Word-level transcription, serialised through the shared GPU lock."""
         return self._call('transcribe_words', samples, [])
 
+    @property
+    def merger(self):
+        return getattr(self._active, 'merger', None)
+
+    def favoured_words(self, samples: np.ndarray) -> list:
+        """The pass that listens for local names; captions go on without it."""
+        backend = self._active
+        if getattr(backend, 'merger', None) is None:
+            return []
+        try:
+            with self._lock:
+                return backend.favoured_words(samples)
+        except Exception as exc:
+            print(f'[ASR] ⚠ no longer listening for local names ({exc!r})')
+            backend.merger = None
+            return []
+
     def _call(self, method: str, samples: np.ndarray, empty):
         backend = self._active
         if backend is None:
@@ -411,6 +428,36 @@ class ASRPipeline:
         if self._caption_cb:
             self._caption_cb(result)
 
+    def _with_names(self, ready: List[Word], tail: List[Word], buf: np.ndarray,
+                    offset: float, hold: bool) -> Tuple[List[Word], List[Word]]:
+        """
+        Put local names into words that are about to be shown.
+
+        Returns (words to show, words to keep back). A name that runs on into
+        `tail`, the words not yet final, is kept back whole if `hold` is set.
+        The agreement loop never sees any of this: it works on plain words
+        only, so names cannot change how the rest is heard.
+        """
+        merger = getattr(self._primary, 'merger', None)
+        if merger is None or not ready:
+            return ready, []
+        favoured = [(t, s + offset, e + offset)
+                    for t, s, e in self._primary.favoured_words(buf)
+                    if e + offset > ready[0][0]]
+        plain = [(t, s, e) for s, e, t in ready + tail]
+        shown: List[Word] = []
+        done = 0
+        for lo, hi, words in merger.swaps(plain, favoured):
+            if lo >= len(ready):
+                break
+            if hi > len(ready):
+                if hold:
+                    return shown + ready[done:lo], ready[lo:]
+                break
+            shown += ready[done:lo] + [(s, e, t) for t, s, e in words]
+            done = hi
+        return shown + ready[done:], []
+
     def _loop_streaming(self) -> None:
         """
         Growing-buffer LocalAgreement-2 loop with a look-ahead review window.
@@ -430,6 +477,7 @@ class ASRPipeline:
         pending = 0             # new samples since the last inference
         had_speech = False      # speech seen since the last utterance flush
         hyp = HypothesisBuffer()
+        kept: List[Word] = []   # final words waiting for the rest of a name
 
         while self._running:
             try:
@@ -476,8 +524,11 @@ class ASRPipeline:
             if utterance_end or overflow:
                 committed = committed + hyp.flush_final()
 
-            if committed:
-                self._emit(committed)
+            # Waiting for the end of a name may cost one step, never more.
+            hold = not (kept or utterance_end or overflow)
+            shown, kept = self._with_names(kept + committed, hyp.buffer, buf, offset, hold)
+            if shown:
+                self._emit(shown)
 
             if utterance_end:
                 # Utterance finished — reset and drop the committed/silent audio.

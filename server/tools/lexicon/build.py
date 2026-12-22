@@ -23,6 +23,8 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
+from microcaption.asr.names import dictionary
+
 from .ai import BOOL, INT, STR, arr, ask, obj
 from .fetch import get, site
 
@@ -36,7 +38,6 @@ _SUFFIX = {'rd': 'road', 'st': 'street', 'dr': 'drive', 'ln': 'lane', 'ave': 'av
            'hwy': 'highway', 'blvd': 'boulevard', 'pkwy': 'parkway'}
 # A dollar amount, as in payroll and budget tables.
 _MONEY = re.compile(r'\$\s*\d|\b\d{1,3},\d{3}\b|\b\d+\.\d\d\b')
-_WORD_LIST = '/usr/share/dict/words'
 _CHUNK = 45_000
 _FOLLOW = 45           # links followed from one index page
 _MAX_DOCS = 260
@@ -226,7 +227,7 @@ def _same(term: str, kind: str) -> str:
 
 
 def _outdated(url: str, text: str) -> bool:
-    """True for history pages, and if the top of the document only names past years."""
+    """True for history pages, and if the top of the document is about three years old or more."""
     if 'history' in url.lower():
         return True
     now = date.today().year
@@ -234,7 +235,7 @@ def _outdated(url: str, text: str) -> bool:
     # Town websites also date files like _02092026.
     years += [int(y) for y in re.findall(r'_\d{4}(20\d\d)', url)]
     years = [y for y in years if y <= now + 1]
-    return bool(years) and max(years) < now - 1
+    return bool(years) and max(years) < now - 2
 
 
 def verify(terms: list[dict], docs: dict[str, str], streets: set[str]) -> list[dict]:
@@ -323,8 +324,7 @@ def _plain(form: str) -> str:
 
 def ordinary_words() -> set[str]:
     """Everyday English words: too risky to listen for on their own."""
-    with open(_WORD_LIST, encoding='utf-8') as f:
-        return {w for w in f.read().split() if w.islower()}
+    return {w for w in dictionary() if w.islower()}
 
 
 def _allowed(form: str, vocabulary: set[str], ordinary: set[str]) -> bool:

@@ -3,18 +3,20 @@ Town lexicon: the local names the speech model should listen for.
 
 A lexicon is a JSON file written by ``tools/lexicon`` (one per town, in
 ``config/lexicons``). It holds every name found, but only the ``live`` part is
-used here: the phrases, and the strength, that did best in the hearing test.
+used here: the names to listen for, those common enough to need less proof, and
+the strength that did best in the hearing test.
 """
 
 import json
 
 
 def load_live(path: str) -> dict:
-    """Return {'phrases': [...], 'strength': x}, ready for ParakeetBackend."""
+    """Return {'phrases': [...], 'common': [...], 'strength': x}, ready for ParakeetBackend."""
     with open(path, encoding='utf-8') as f:
         live = json.load(f)['live']
-    phrases = [str(p) for p in live['phrases']]
-    return {'phrases': phrases, 'strength': float(live['strength'])}
+    return {'phrases': [str(p) for p in live['phrases']],
+            'common': [str(p) for p in live['common']],
+            'strength': float(live['strength'])}
 
 
 def live_from_config(asr_config: dict) -> dict:

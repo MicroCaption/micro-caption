@@ -26,10 +26,11 @@ an election.
 
 ## How it works live
 
-Each stretch of audio is decoded twice, plain and with the names favoured. The
-captions are the plain version, except where the other one has a whole lexicon name
-that sounds like the words it replaces (`microcaption/asr/names.py`). Ordinary words
-therefore stay as they were.
+Captions are made exactly as without a lexicon. Just before words are shown, the same
+audio is decoded again with the names favoured, and a whole lexicon name from that
+pass replaces words that sound like it (`microcaption/asr/names.py`). Nothing else is
+taken from it. The server needs `/usr/share/dict/words` for this; without it, or if
+anything else fails, captions carry on without the names.
 
 ## Checking it on a real meeting
 

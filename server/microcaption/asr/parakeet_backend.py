@@ -28,10 +28,11 @@ class ParakeetBackend:
         self._time_stride: float = config.get('time_stride', 0.08)
         # Local names to favour while decoding (see lexicon.py).
         self._phrases: list[str] = list(config.get('phrases') or [])
+        self._common: list[str] = list(config.get('common') or [])
         # NeMo's faster GPU decoding loop. Off = the plain loop, a little slower.
         self._cuda_graphs: bool = bool(config.get('cuda_graphs', True))
         self._strength: float = float(config.get('strength', 0.0))
-        self._plain = self._favoured = self._merger = None   # set by boost()
+        self._plain = self._favoured = self.merger = None   # set by boost()
         self._model = None
 
     def load(self) -> None:
@@ -55,24 +56,24 @@ class ParakeetBackend:
             self._model.change_decoding_strategy(decoding, verbose=False)
         if self._phrases and self._strength > 0:
             try:
-                self.boost(self._phrases, self._strength)
+                self.boost(self._phrases, self._strength, self._common)
             except Exception as exc:
                 # Captions without local names beat no captions.
                 print(f'[Parakeet] ⚠ cannot listen for local names ({exc!r})')
         print(f'[Parakeet] Loaded {self._model_name} on {self._device}')
 
-    def boost(self, phrases: list[str], strength: float) -> None:
+    def boost(self, phrases: list[str], strength: float, common: list[str]) -> None:
         """
-        Listen for these names. Each pass is then decoded twice, plain and with
-        the names favoured (NeMo GPU phrase boosting), and NameMerger takes only
-        the names from the second.
+        Listen for these names: favoured_words() then decodes with them favoured
+        (NeMo GPU phrase boosting), and `merger` tells which names to take from
+        it. transcribe_words() is not affected.
 
         Both decoders are built once here. Turning timestamps on in the same
         call matters: otherwise the first transcribe_words() would rebuild them.
         """
         import copy
         from omegaconf import open_dict  # type: ignore
-        from .names import NameMerger
+        from .names import NameMerger, dictionary
         if self._plain is None:
             decoding = copy.deepcopy(self._model.cfg.decoding)
             with open_dict(decoding):
@@ -90,7 +91,8 @@ class ParakeetBackend:
             decoding.greedy.boosting_tree_alpha = strength
         try:
             self._model.change_decoding_strategy(decoding, verbose=False)
-            self._favoured, self._merger = self._model.decoding, NameMerger(phrases)
+            merger = NameMerger(phrases, common, dictionary())
+            self._favoured, self.merger = self._model.decoding, merger
         finally:
             self._model.decoding = self._plain
         print(f'[Parakeet] Listening for {len(phrases)} names at strength {strength}')
@@ -116,16 +118,15 @@ class ParakeetBackend:
         """
         if self._model is None:
             raise RuntimeError('ParakeetBackend.load() has not been called')
-        words = self._decode(samples)
-        if self._merger is None or not words:
-            return words
+        return self._decode(samples)
+
+    def favoured_words(self, samples: np.ndarray) -> list[tuple[str, float, float]]:
+        """Like transcribe_words(), with the names favoured; [] without names."""
+        if self.merger is None:
+            return []
         self._model.decoding = self._favoured
         try:
-            return self._merger.merge(words, self._decode(samples))
-        except Exception as exc:
-            print(f'[Parakeet] ⚠ no longer listening for local names ({exc!r})')
-            self._merger = None
-            return words
+            return self._decode(samples)
         finally:
             self._model.decoding = self._plain
 
@@ -153,7 +154,7 @@ class ParakeetBackend:
 
     def unload(self) -> None:
         if self._model is not None:
-            self._plain = self._favoured = self._merger = None
+            self._plain = self._favoured = self.merger = None
             del self._model
             self._model = None
             try:
