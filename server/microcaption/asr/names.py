@@ -21,7 +21,7 @@ _LONGEST = 14    # words; a longer stretch of disagreement is left alone
 
 Word = tuple[str, float, float]      # text, start, end
 
-_SOUNDS = [('tch', 'C'), ('sch', 'sk'), ('ch', 'C'), ('sh', 's'), ('ph', 'f'), ('gh', 'g'),
+_SOUNDS = [('chr', 'kr'), ('tch', 'C'), ('sch', 'sk'), ('ch', 'C'), ('sh', 's'), ('ph', 'f'), ('gh', 'g'),
            ('ck', 'k'), ('th', 't'), ('wr', 'r'), ('kn', 'n'), ('qu', 'k'), ('x', 'ks')]
 _CLASS = str.maketrans({'q': 'k', 'z': 's', 'd': 't', 'b': 'p', 'v': 'f', 'j': 'g'})
 
