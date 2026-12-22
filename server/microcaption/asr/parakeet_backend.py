@@ -32,8 +32,12 @@ class ParakeetBackend:
         import logging
         # NeMo is extremely chatty at INFO; quiet it so it doesn't drown the logs.
         logging.getLogger('nemo_logger').setLevel(logging.ERROR)
+        import torch
         import nemo.collections.asr as nemo_asr  # type: ignore
-        self._model = nemo_asr.models.ASRModel.from_pretrained(model_name=self._model_name)
+        # Build in system RAM, then move. NeMo's default builds on the GPU and
+        # briefly holds the weights there twice, which a small card can't fit.
+        self._model = nemo_asr.models.ASRModel.from_pretrained(
+            model_name=self._model_name, map_location=torch.device('cpu'))
         self._model = self._model.to(self._device)
         self._model.eval()
         print(f'[Parakeet] Loaded {self._model_name} on {self._device}')
@@ -85,7 +89,11 @@ class ParakeetBackend:
             del self._model
             self._model = None
             try:
+                import gc
                 import torch
+                # NeMo models hold reference cycles, so the GPU memory is only
+                # released once the collector has run.
+                gc.collect()
                 torch.cuda.empty_cache()
             except Exception:
                 pass

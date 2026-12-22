@@ -113,6 +113,30 @@ class HypothesisBuffer:
         return commit
 
 
+def _limit_gpu_memory(limit_gib: float, device: str = 'cuda') -> None:
+    """
+    Cap the GPU memory torch may reserve in this process (Parakeet and the sound
+    tagger together). At the cap torch first frees its own cache, then raises an
+    out-of-memory error, which fails over to Whisper. Whisper (ctranslate2) and
+    the CUDA context sit outside the cap.
+    """
+    if limit_gib <= 0 or not device.startswith('cuda'):
+        return
+    try:
+        import torch
+        if not torch.cuda.is_available():
+            print('[ASR] gpu_memory_limit_gib ignored: no CUDA device')
+            return
+        dev = torch.device(device)
+        total = torch.cuda.get_device_properties(dev).total_memory
+        torch.cuda.set_per_process_memory_fraction(
+            min(1.0, limit_gib * 1024 ** 3 / total), dev)
+        print(f'[ASR] torch GPU memory limited to {limit_gib:g} GiB '
+              f'of {total / 1024 ** 3:.1f} GiB')
+    except Exception as exc:
+        print(f'[ASR] WARNING: GPU memory limit not applied ({exc})')
+
+
 class SharedASRBackend:
     """
     Supervised dual-backend, loaded once and shared across per-session
@@ -138,6 +162,7 @@ class SharedASRBackend:
         self._preload_fallback = bool(config.get('preload_fallback', True))
         self._recovery_interval = float(
             config.get('parakeet', {}).get('recovery_interval_sec', 8.0))
+        self._gpu_limit_gib = float(config.get('gpu_memory_limit_gib') or 0)
         self._parakeet = None
         self._whisper = None
         self._active = None
@@ -148,6 +173,8 @@ class SharedASRBackend:
     # ── loading ──────────────────────────────────────────────────────────────
 
     def load(self) -> None:
+        _limit_gpu_memory(self._gpu_limit_gib,
+                          self._config.get('parakeet', {}).get('device', 'cuda'))
         # Preload Whisper so failover is instant (and it's the engine when
         # primary == whisper). Skipping the preload only delays the first
         # failover by one model load.
@@ -251,12 +278,20 @@ class SharedASRBackend:
             time.sleep(self._recovery_interval)
             if not self._running:
                 break
+            fresh = None
             try:
+                # Free the failed copy first: two don't fit on a small card. The
+                # pointer stays, so a call already waiting on it still fails over.
+                with self._lock:
+                    if self._parakeet is not None:
+                        self._parakeet.unload()
                 fresh = self._load_parakeet()
                 with self._lock:
                     fresh.transcribe_words(np.zeros(_SAMPLE_RATE // 2, dtype=np.float32))
             except Exception as exc:
                 print(f'[ASR] Parakeet recovery attempt failed ({exc}); will retry')
+                if fresh is not None:
+                    fresh.unload()
                 continue
             with self._state_lock:
                 self._parakeet = fresh

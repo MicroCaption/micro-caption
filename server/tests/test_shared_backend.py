@@ -1,13 +1,15 @@
 import os
 import sys
 import time
+import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 import numpy as np
 
-from microcaption.asr.pipeline import SharedASRBackend
+from microcaption.asr.pipeline import SharedASRBackend, _limit_gpu_memory
 
 
 class _FakeBackend:
@@ -18,10 +20,11 @@ class _FakeBackend:
         self._out = out
         self.fail = False
         self.calls = 0
+        self.unloaded = False
 
     def transcribe_words(self, samples):
         self.calls += 1
-        if self.fail:
+        if self.fail or self.unloaded:
             raise RuntimeError(f'{self.name} boom')
         return self._out
 
@@ -31,7 +34,7 @@ class _FakeBackend:
         return self.name
 
     def unload(self):
-        pass
+        self.unloaded = True
 
 
 _AUDIO = np.zeros(16, dtype=np.float32)
@@ -92,12 +95,75 @@ class SupervisedBackendTest(unittest.TestCase):
         sb._running = False  # stop recovery thread
         sb.unload()
 
+    def _wait_for_parakeet(self, sb):
+        deadline = time.time() + 3.0
+        while time.time() < deadline and sb.active_name != 'parakeet':
+            time.sleep(0.02)
+        self.assertEqual(sb.active_name, 'parakeet')
+
+    def test_failed_parakeet_is_freed_before_the_reload(self):
+        # A small card can't hold the failed copy and its replacement together.
+        sb, pk0, wh = self._make(None)
+        fresh = _FakeBackend('parakeet', [(' back', 0.0, 0.5)])
+        sb.load()
+        freed_at_reload = []
+
+        def reload_pk():
+            freed_at_reload.append(pk0.unloaded)
+            return fresh
+        sb._load_parakeet = reload_pk
+        pk0.fail = True
+        sb.transcribe_words(_AUDIO)
+        self._wait_for_parakeet(sb)
+        self.assertEqual(freed_at_reload, [True])
+        self.assertFalse(fresh.unloaded)
+        sb.unload()
+
+    def test_reload_that_fails_its_check_is_freed(self):
+        sb, pk0, wh = self._make(None)
+        bad = _FakeBackend('parakeet', [])
+        bad.fail = True
+        good = _FakeBackend('parakeet', [(' back', 0.0, 0.5)])
+        sb.load()
+        queue = [bad, good]
+        sb._load_parakeet = lambda: queue.pop(0)
+        pk0.fail = True
+        sb.transcribe_words(_AUDIO)
+        self._wait_for_parakeet(sb)
+        self.assertTrue(bad.unloaded)
+        self.assertFalse(good.unloaded)
+        sb.unload()
+
     def test_supports_words_is_always_true(self):
         fresh = _FakeBackend('parakeet', [])
         sb, _, _ = self._make(fresh)
         sb.load()
         self.assertTrue(sb.supports_words)
         sb.unload()
+
+
+class GpuMemoryLimitTest(unittest.TestCase):
+    def _torch(self, total_gib):
+        cuda = mock.Mock()
+        cuda.is_available.return_value = True
+        cuda.get_device_properties.return_value.total_memory = total_gib * 1024 ** 3
+        return types.SimpleNamespace(cuda=cuda, device=lambda d: d)
+
+    def _limit(self, limit, total=8, device='cuda'):
+        torch = self._torch(total)
+        with mock.patch.dict(sys.modules, {'torch': torch}):
+            _limit_gpu_memory(limit, device)
+        return torch.cuda.set_per_process_memory_fraction
+
+    def test_limit_is_a_share_of_the_card(self):
+        self._limit(4.0).assert_called_once_with(0.5, 'cuda')
+
+    def test_limit_above_the_card_is_the_whole_card(self):
+        self._limit(12.0).assert_called_once_with(1.0, 'cuda')
+
+    def test_zero_or_cpu_sets_nothing(self):
+        self._limit(0).assert_not_called()
+        self._limit(4.0, device='cpu').assert_not_called()
 
 
 if __name__ == '__main__':
