@@ -97,11 +97,15 @@ instead of embedding them, so they show on any receiver. Settings are under
     --data-urlencode dest=srt://<telvue-ip>:<port> -d captions=burn
   ```
 
-Caption size and height can be changed while the feed runs, with the buttons on
-the session's dashboard card or:
+Caption size and placement can be changed while the feed runs. The session's
+dashboard card shows the outgoing picture with the caption box on it: drag or
+resize the box, set the text size, then press **Apply**. Nothing changes on air
+before that. Or, with the box in % of the picture (left, top, width, height):
 ```bash
-curl localhost:8765/api/session/<id>/caption-style -d size=22 -d margin_percent=24
+curl localhost:8765/api/session/<id>/caption-style -d size=22 -d x=10 -d y=60 -d w=80 -d h=20
 ```
+
+The starting box is `io.burn_in.box` in `settings.yaml`, or `MC_CAPTION_BOX=10,60,80,20`.
 
 A/V is held back `caption_delay_ms` (default 6.5 s) so words appear as they are
 spoken. If words show late, raise it. The TelVue adds its own delay on top.

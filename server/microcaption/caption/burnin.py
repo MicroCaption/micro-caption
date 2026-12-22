@@ -10,6 +10,7 @@ than the delay, words appear late at a capped rate rather than being lost.
 import bisect
 import itertools
 import re
+import textwrap
 import threading
 from typing import List, Tuple
 
@@ -30,10 +31,17 @@ class BurnInCaptions:
         self._break_next = False
         self._last_word_at = float('-inf')
 
-    def set_max_chars(self, n: int) -> None:
-        """Row width for words from now on; rows already shown keep theirs."""
+    def set_layout(self, rows: int, max_chars: int) -> None:
+        """Refit to a new number of rows and row width, including the rows on
+        screen now."""
         with self._lock:
-            self._max_chars = n
+            self._rows, self._max_chars = rows, max_chars
+            shown, self._lines = self._lines, []
+            self._break_next = False
+            for line in shown:
+                sound = bool(_SOUND.match(line))
+                for word in [line] if sound else line.split(' '):
+                    self._append(word, sound)
 
     def push(self, text: str, start: float, end: float) -> None:
         """Queue a fragment spoken from *start* to *end* (stream seconds)."""
@@ -66,5 +74,7 @@ class BurnInCaptions:
                 and len(self._lines[-1]) + 1 + len(word) <= self._max_chars):
             self._lines[-1] += ' ' + word
         else:
-            self._lines = (self._lines + [word])[-self._rows:]
+            # Anything longer than a row is split, so nothing leaves the box.
+            self._lines = (self._lines + textwrap.wrap(word, self._max_chars)
+                           )[-self._rows:]
         self._break_next = own_row

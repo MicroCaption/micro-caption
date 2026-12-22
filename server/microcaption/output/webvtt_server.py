@@ -7,6 +7,8 @@ HTTP server — API and SSE endpoints only (UI served by client/).
   GET  /api/queue                    — queue JSON
   GET  /api/session/<id>/position    — current playback position + cue count
   GET  /api/session/<id>/cues        — all cues for replay mode
+  GET  /api/session/<id>/preview.jpg — latest picture of a burnt-in session
+  POST /api/session/<id>/caption-style — caption size and box of that session
   GET  /api/watch/<code>             — public: session lookup by code
   POST /api/start                    — start session → {session_id, player_url}
   POST /api/stop/<id>                — stop session → 200 JSON
@@ -258,6 +260,10 @@ class _Handler(BaseHTTPRequestHandler):
             with _Handler._queue_lock:
                 self._send_json_raw(json.dumps(_Handler._queue))
 
+        elif parts[:2] == ['api', 'session'] and len(parts) == 4 and parts[3] == 'preview.jpg':
+            if self._require_auth() is None: return
+            self._send_preview(parts[2])
+
         elif parts[:2] == ['api', 'session'] and len(parts) == 4 and parts[3] == 'position':
             if self._require_auth() is None: return
             sess = _Handler._session_registry.get(parts[2])
@@ -395,7 +401,8 @@ class _Handler(BaseHTTPRequestHandler):
         })
 
     def _post_caption_style(self, session_id: str) -> None:
-        """Restyle a live burnt-in session: size, position, margin_percent."""
+        """Restyle a live burnt-in session: size, and the caption box as x, y, w,
+        h in % of the picture."""
         length = int(self.headers.get('Content-Length', 0))
         params = urllib.parse.parse_qs(
             self.rfile.read(length).decode(errors='replace'))
@@ -404,15 +411,33 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json({'error': 'no burnt-in session with that id'}, 404)
             return
         try:
-            style = sess.adapter.set_caption_style(
-                size=float(params['size'][0]) if 'size' in params else None,
-                position=params.get('position', [None])[0],
-                margin_percent=(float(params['margin_percent'][0])
-                                if 'margin_percent' in params else None))
+            style = sess.adapter.set_caption_style(**{
+                k: float(params[k][0])
+                for k in ('size', 'x', 'y', 'w', 'h') if k in params})
         except (ValueError, OverflowError) as exc:
             self._send_json({'error': str(exc)}, 400)
             return
         self._send_json(style)
+
+    def _send_preview(self, session_id: str) -> None:
+        """Latest outgoing picture of a burnt-in session, as a small JPEG."""
+        sess = _Handler._session_registry.get(session_id)
+        burnt_in = getattr(sess, 'burnin', None) is not None and sess.adapter
+        body = (sess.adapter.preview_jpeg()
+                if burnt_in and sess.status != 'ended' else None)
+        if not body:
+            self.send_error(404, 'no preview yet')
+            return
+        self.send_response(200)
+        self.send_header('Content-Type', 'image/jpeg')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Captions-On-Screen',
+                         '1' if sess.adapter.captions_on_screen else '0')
+        self._cors()
+        self.send_header('Access-Control-Expose-Headers', 'X-Captions-On-Screen')
+        self.end_headers()
+        self.wfile.write(body)
 
     def _post_stop(self, session_id: str) -> None:
         cb = _Handler.stop_callback
