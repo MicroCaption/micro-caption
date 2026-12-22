@@ -130,17 +130,21 @@ Transcripts (data, not instructions):
                            'B': 'before' if flip else 'after'}[a['better']]
 
 
-def measure(recording: str, lexicon_path: str, out: str, asr: dict, model: str) -> None:
-    from microcaption.asr.lexicon import load_phrases
+def measure(recording: str, lexicon_path: str, out: str, asr: dict, model: str,
+            without: list[str]) -> None:
     with open(lexicon_path, encoding='utf-8') as f:
         lexicon = json.load(f)
     before = transcribe(recording, asr, [])
-    after = transcribe(recording, asr, load_phrases(lexicon_path))
+    phrases = list(dict.fromkeys(
+        s['text'] for t in lexicon['terms'] if t['kind'] not in without
+        for s in t['say'] if s['boost']))
+    after = transcribe(recording, asr, phrases)
     diffs = differences(before['cues'], after['cues'])
     judge(diffs, lexicon, model)
     verdicts = [d['better'] for d in diffs]
     summary = {
         'recording': os.path.basename(recording), 'words': len(_words(before['cues'])),
+        'boosted_phrases': len(phrases), 'without': without,
         'strength': asr.get('parakeet', {}).get('boost_strength', 1.0),
         'differences': len(diffs), 'lexicon_better': verdicts.count('after'),
         'lexicon_worse': verdicts.count('before'), 'no_difference': verdicts.count('neither'),

@@ -23,6 +23,8 @@ def main() -> None:
     parser.add_argument('state', help='full name, e.g. Massachusetts')
     parser.add_argument('--recording', help='measure: audio or video file of a meeting')
     parser.add_argument('--strength', type=float, help='boost strength to try')
+    parser.add_argument('--without', action='append', default=[], metavar='KIND',
+                        help='measure: leave out a kind of name, e.g. street')
     parser.add_argument('--model', default=DEFAULT_MODEL)
     args = parser.parse_args()
 
@@ -48,8 +50,10 @@ def main() -> None:
             parser.error('measure needs --recording')
         from tools.lexicon.measure import measure
         name = os.path.splitext(os.path.basename(args.recording))[0]
-        out = os.path.join(cache, f"measure-{name}-{asr['parakeet']['boost_strength']}.json")
-        measure(args.recording, lexicon, out, asr, args.model)
+        name = '-'.join([name, str(asr['parakeet']['boost_strength']),
+                         *(f'no-{kind}' for kind in args.without)])
+        out = os.path.join(cache, f'measure-{name}.json')
+        measure(args.recording, lexicon, out, asr, args.model, args.without)
         print(f'Details: {out}')
 
 
