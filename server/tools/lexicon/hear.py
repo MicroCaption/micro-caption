@@ -25,7 +25,7 @@ SENTENCES = ['We have an update tonight on {}, and then we will move on.',
 VOICES = [3, 60, 271]
 STRENGTHS = [0.3, 0.5, 0.75, 1.0]
 SAMPLE = 300          # phrases used to choose; the rest check the choice
-BREAKING_COSTS = 2    # breaking a correct clip counts as much as repairing two
+BREAKING_COSTS = 5    # a sentence spoiled on air is worse than a name still misspelled
 
 
 def _read(path: str) -> np.ndarray:

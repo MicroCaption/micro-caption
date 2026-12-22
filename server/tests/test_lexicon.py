@@ -41,7 +41,7 @@ class TestHearing(unittest.TestCase):
                  'Select Board': ['We have an update tonight on Select Board of Transp',
                                   'Thank you. The next item is about Select Bored.']}
         self.assertEqual(compare(self.before, after),
-                         {'fixed': 1, 'name_lost': 1, 'sentence_cut': 1, 'gain': -3})
+                         {'fixed': 1, 'name_lost': 1, 'sentence_cut': 1, 'gain': -9})
 
     def test_word_list_has_only_the_unusual_missed_words(self):
         lists = candidates(self.before, {'square', 'select', 'board'})
