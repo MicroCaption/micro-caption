@@ -101,6 +101,14 @@ def _apply_env_overrides(cfg: dict) -> None:
                 node[path[-1]] = int(val)
             except ValueError:
                 node[path[-1]] = val
+    auth = cfg.setdefault('auth', {})
+    if 'MC_AUTH_ENABLED' in os.environ:
+        auth['enabled'] = os.environ['MC_AUTH_ENABLED'].strip().lower() in (
+            '1', 'true', 'yes', 'on')
+    if 'MC_AUTH_ALLOWED_EMAILS' in os.environ:
+        auth['allowed_emails'] = [
+            e.strip() for e in os.environ['MC_AUTH_ALLOWED_EMAILS'].split(',')
+            if e.strip()]
 
 
 def main() -> None:

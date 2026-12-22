@@ -170,7 +170,7 @@ auth:
   google_client_id: ""               # from Google Cloud Console → APIs & Services → Credentials
   google_client_secret: ""           # same; use MC_AUTH_CLIENT_SECRET env var in production
   redirect_uri: "http://localhost:8765/auth/callback"
-  allowed_emails: []                 # e.g. [alice@example.com, bob@company.com] — empty = allow all
+  allowed_emails: []                 # required, e.g. [alice@example.com, bob@company.com]
   session_max_age: 86400             # seconds — 24 h
   session_secret: ""                 # generate: python -c "import secrets; print(secrets.token_hex(32))"
                                      # use MC_AUTH_SESSION_SECRET env var in production

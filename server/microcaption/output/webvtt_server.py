@@ -72,6 +72,15 @@ class _AuthManager:
         self.cookie_secure   = bool(cfg.get('cookie_secure', False))
         self._jwks_client    = None
         self._jwks_lock      = threading.Lock()
+        # Each of these gaps would leave the login looking on but open.
+        missing = [what for what, ok in (
+            ('google_client_id', self.client_id),
+            ('google_client_secret', self.client_secret),
+            ('session_secret (32+ characters)', len(self.session_secret) >= 32),
+            ('allowed_emails', self.allowed_emails),
+        ) if not ok]
+        if missing:
+            raise ValueError('auth is enabled but not set up: ' + ', '.join(missing))
 
     def login_url(self, state: str) -> str:
         params = urllib.parse.urlencode({
@@ -147,8 +156,6 @@ class _AuthManager:
         return data.get('e')
 
     def is_allowed(self, email: str) -> bool:
-        if not self.allowed_emails:
-            return True
         return email.lower() in self.allowed_emails
 
 
@@ -558,7 +565,8 @@ class _Handler(BaseHTTPRequestHandler):
             return 'dev@local'
         val = _parse_cookie(self.headers.get('Cookie', ''), _Handler._auth.cookie_name)
         email = _Handler._auth.verify_cookie(val) if val else None
-        if email is None:
+        # Checked every time, so removing an email ends that person's access.
+        if email is None or not _Handler._auth.is_allowed(email):
             self._send_json({'error': 'unauthorized'}, 401)
             return None
         return email
