@@ -17,6 +17,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 import urllib.parse
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -79,7 +80,7 @@ agenda centre or the boards list. Give direct addresses, at most 60, official so
     return ask(prompt, schema, model=model, web=True, timeout=1800)['sources']
 
 
-def pick_links(page: dict, what: str, town: str, model: str) -> list[str]:
+def pick_links(page: dict, what: str, town: str, model: str, cache: str) -> list[str]:
     seen, links = set(), []
     for label, url in page['links']:
         if site(url) == site(page['url']) and url not in seen:
@@ -96,7 +97,7 @@ forms, logins, calendars, policies, and copies of the same document in another f
 {_UNTRUSTED}
 
 {listing}"""
-    picked = ask(prompt, obj(numbers=arr(INT)), model=model)['numbers']
+    picked = ask(prompt, obj(numbers=arr(INT)), model=model, cache=cache)['numbers']
     return [links[i][1] for i in picked[:_FOLLOW] if 0 <= i < len(links)]
 
 
@@ -114,7 +115,7 @@ def collect(sources: list[dict], town: str, cache: str, model: str) -> dict[str,
     with ThreadPoolExecutor(4) as pool:
         pages = list(pool.map(load, [s['url'] for s in sources]))
         index = [(p, s['what']) for p, s in zip(pages, sources) if p and s['follow']]
-        picked = pool.map(lambda a: pick_links(a[0], a[1], town, model), index)
+        picked = pool.map(lambda a: pick_links(a[0], a[1], town, model, cache), index)
         # Take from each index in turn, so a long one can't crowd out the rest.
         queues, more = [list(p) for p in picked], []
         while any(queues):
@@ -217,6 +218,8 @@ def _flat(text: str) -> str:
 def _same(term: str, kind: str) -> str:
     """One key for all the ways a name is printed: "Mill Rd" and "MILL ROAD"."""
     words = _flat(term).split()
+    if kind in _PEOPLE:      # "Pat Q. Doe" is "Pat Doe"
+        words = [w for w in words if len(w) > 1] or words
     if kind == 'street' and len(words) > 1:
         words[-1] = _SUFFIX.get(words[-1], words[-1])
     return ' '.join(words)
@@ -310,6 +313,14 @@ Answer for every number.
         return [t for part in pool.map(one, batches) for t in part]
 
 
+def _plain(form: str) -> str:
+    """Only characters the speech model can write; it shows others as "⁇"."""
+    form = form.replace('’', "'").replace('‘', "'").replace('&', ' and ')
+    form = form.replace('–', '-').replace('—', '-')
+    form = unicodedata.normalize('NFKD', form).encode('ascii', 'ignore').decode()
+    return ' '.join(form.split())
+
+
 def ordinary_words() -> set[str]:
     """Everyday English words: too risky to listen for on their own."""
     with open(_WORD_LIST, encoding='utf-8') as f:
@@ -363,10 +374,10 @@ def build(town: str, state: str, out: str, cache: str, model: str) -> None:
     refined = refine(kept, town, state, model, cache)
 
     vocabulary = {w for text in docs_and_map.values() for w in _flat(text).split()}
-    vocabulary |= set(_SUFFIX.values())
+    vocabulary |= {*_SUFFIX.values(), 'and'}
     result = []
     for t in refined:
-        say = [s for s in dict.fromkeys(' '.join(s.split()) for s in t['say'])
+        say = [s for s in dict.fromkeys(_plain(s) for s in t['say'])
                if _allowed(s, vocabulary, ordinary)]
         if say:
             result.append({**t, 'say': say})

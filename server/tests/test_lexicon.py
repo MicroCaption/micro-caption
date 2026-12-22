@@ -5,7 +5,7 @@ import unittest
 from datetime import date
 
 from microcaption.asr.lexicon import live_from_config
-from tools.lexicon.build import _allowed, verify
+from tools.lexicon.build import _allowed, _plain, verify
 from tools.lexicon.hear import candidates, compare
 from tools.lexicon.measure import differences
 
@@ -30,13 +30,18 @@ class TestLoading(unittest.TestCase):
 
 
 class TestHearing(unittest.TestCase):
-    before = {'Vinal Square': ['the vinnel square', 'Vinal Square'],
-              'Select Board': ['Select Board', 'the select board']}
+    before = {'Vinal Square': ['We have an update tonight on vinnel square, and then we will move on.',
+                               'Thank you. The next item is about Vinal Square.'],
+              'Select Board': ['We have an update tonight on select board, and then we will move on.',
+                               'Thank you. The next item is about the select board.']}
 
     def test_repairs_and_breaks(self):
-        after = {'Vinal Square': ['Vinal Square', 'Vinal Square'],
-                 'Select Board': ['Select Bored', 'select board']}
-        self.assertEqual(compare(self.before, after), {'fixed': 1, 'broken': 1, 'gain': -1})
+        after = {'Vinal Square': [self.before['Vinal Square'][0].replace('vinnel', 'Vinal'),
+                                  self.before['Vinal Square'][1]],
+                 'Select Board': ['We have an update tonight on Select Board of Transp',
+                                  'Thank you. The next item is about Select Bored.']}
+        self.assertEqual(compare(self.before, after),
+                         {'fixed': 1, 'name_lost': 1, 'sentence_cut': 1, 'gain': -3})
 
     def test_word_list_has_only_the_unusual_missed_words(self):
         lists = candidates(self.before, {'square', 'select', 'board'})
@@ -75,6 +80,14 @@ class TestVerify(unittest.TestCase):
                 'now': f'Members in {year}\nSam Poe, Chair'}
         people = [(n, 'official') for n in ('Pat Doe', 'Lee Roe', 'Sam Poe')]
         self.assertEqual(self._names(people, docs), [('Sam Poe', 1)])
+
+    def test_forms_use_only_characters_the_model_can_write(self):
+        self.assertEqual(_plain('Weston & Sampson’s Café'), "Weston and Sampson's Cafe")
+
+    def test_middle_initial_is_the_same_person(self):
+        docs = {'u1': 'Sam Q. Poe', 'u2': 'Sam Poe'}
+        self.assertEqual(self._names([('Sam Q. Poe', 'official'), ('Sam Poe', 'official')], docs),
+                         [('Sam Q. Poe', 2)])
 
     def test_spoken_forms(self):
         known, ordinary = {'byam', 'school', 'hope', 'street'}, {'hope', 'school', 'street'}

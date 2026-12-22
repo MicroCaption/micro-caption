@@ -69,15 +69,30 @@ def _right(phrase: str, text: str) -> bool:
     return _flat(phrase) in _flat(text)
 
 
+def _rest_right(sentence: str, text: str) -> bool:
+    """True if the words around the name are all there."""
+    return all(_flat(part) in _flat(text) for part in sentence.split('{}') if _flat(part).strip())
+
+
 def compare(before: dict, after: dict) -> dict:
-    """Clips repaired and broken, over the phrases in `after`."""
-    fixed = broken = 0
+    """
+    Clips repaired and broken, over the phrases in `after`.
+
+    A clip is also broken, whatever happened to the name, if the words around
+    it were right and no longer are: favouring names can cut a sentence short.
+    """
+    fixed = lost = cut = 0
     for phrase, texts in after.items():
-        for old, new in zip(before[phrase], texts):
+        for sentence, old, new in zip(SENTENCES, before[phrase], texts):
             was, now = _right(phrase, old), _right(phrase, new)
-            fixed += now and not was
-            broken += was and not now
-    return {'fixed': fixed, 'broken': broken, 'gain': fixed - BREAKING_COSTS * broken}
+            if _rest_right(sentence, old) and not _rest_right(sentence, new):
+                cut += 1
+            elif was and not now:
+                lost += 1
+            elif now and not was:
+                fixed += 1
+    return {'fixed': fixed, 'name_lost': lost, 'sentence_cut': cut,
+            'gain': fixed - BREAKING_COSTS * (lost + cut)}
 
 
 def candidates(before: dict[str, list[str]], ordinary: set[str]) -> dict[str, list[str]]:
