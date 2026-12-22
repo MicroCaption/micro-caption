@@ -9,8 +9,8 @@ from microcaption.asr.pipeline import ASRPipeline
 KNOWN = set('''about abutter and are at biome bread building city code coolest crystal
 dale farm for have here how if in is it lime main middle now or pan queens red
 right road roof school second so square state street that the thing thorne to today tonight
-town turn valley vinyl voted was we well were with you your Adam Carl Chelsea Christina Dale
-David Dennis Erin Evelyn Jack Lime Max Susan'''.split())
+town turn valley vinyl voted was we well were with you your engineer Adam Carl Chelsea
+Christina Dale Doug Douglas David Dennis Erin Evelyn Jack Lime Max Susan'''.split())
 RARE = ['Byam School', 'Byam', 'Panera Bread', 'Vinal Square', 'Koulas Farm', 'State Police',
         'Aaron Cunningham', 'Evelyn Thoren', 'Dennis Ready', 'Lime Quarry', 'Daley', 'Adams',
         'Coolidge Street', 'Commissioner of Revenue', 'David Andrade', 'Davidson', 'Curley',
@@ -58,6 +58,30 @@ class TestNameFixer(unittest.TestCase):
                      'the State Building Code', 'the main road is', 'city of Chelsea voted',
                      'the MSBA and the MSPCA', 'Main road is here']:
             self.assertEqual(self._fix(text), text)
+
+    def test_unlisted_ordinary_words_stay(self):
+        # None of these is in the word list, or looks like it, but none is a misheard name.
+        names = {'Princeton Street': 0.2, 'Westford': 0.2, 'Planning Board': 0.2,
+                 'Zoning Board': 0.2, 'Daley': 0.2, 'The Paul Center': 0.01, 'Princeton': 0.2,
+                 'Kaari Tarri': 0.01, 'Tree City': 0.01, 'Mike Walsh': 0.01, 'Tracy Road': 0.01,
+                 'Zone I': 0.01, 'Douglas': 0.01, 'Parker School': 0.2,
+                 'Chelmsford': 0.9}
+        fixer = NameFixer(names, ['Daley'], KNOWN)
+        for text in ['the pressure-treated wood', 'the stormwater report', "and that'll be fine",
+                     "fine. That'll be good", 'by the pollinator garden',
+                     'of the criteria, i.e., you', 'at parkermsproject.com now', 'in Dracid now',
+                     'to make Kool-Ace better', 'the engineer Doug Leese is here',
+                     'was 10 Dupres Road there', 'with Susan, I think', 'is Mr. Swinton here']:
+            self.assertEqual(''.join(w[2] for w in fixer.fix(words(text))).strip(), text)
+
+    def test_only_the_misheard_word_goes(self):
+        self.assertEqual(self._fix('at 279 Chelmpson Street, now'), 'at 279 Chelmsford Street, now')
+        self.assertEqual(self._fix('Hey, Chris, Garahan, come'), 'Hey, Chris Garrahan, come')
+
+    def test_the_rest_of_a_name_outweighs_the_agenda(self):
+        fixer = NameFixer({'Bonnie Towle': 0.01}, ['Bonita Towle'], KNOWN)
+        self.assertEqual(''.join(w[2] for w in fixer.fix(words('for Bonnie Toole now'))),
+                         ' for Bonnie Towle now')
 
     def test_agenda_names_need_less_proof(self):
         self.assertEqual(self._fix('at Coolis tonight'), 'at Coolis tonight')

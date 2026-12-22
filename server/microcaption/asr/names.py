@@ -19,8 +19,10 @@ from functools import lru_cache
 WORD_LIST = '/usr/share/dict/words'
 _LONGEST = 5            # words in a stretch that a name may replace
 _ALIKE = 0.8            # how alike they must sound, from 0 to 1
-_ALIKE_COMMON = 0.6     # for names in a tenth of the documents, like the town's own
-_COMMON = 0.1
+_ALIKE_TOWN = 0.6       # for names in half of the documents, so the town's own
+_ALIKE_ROAD = 0.9       # next to a word that many names share, like "Road"
+_COMMON, _TOWN = 0.1, 0.5
+_MANY = 30              # names that share a word, from where it proves little
 
 Word = tuple[float, float, str]      # start, end, text
 
@@ -60,6 +62,11 @@ def alike(one: str, two: str) -> float:
     return SequenceMatcher(None, a, b, autojunk=False).ratio()
 
 
+def _spelled_alike(one: str, two: str) -> float:
+    """sound() ignores vowels, so "Dracid" is "Tree City" to it. This isn't fooled."""
+    return SequenceMatcher(None, one, two, autojunk=False).ratio()
+
+
 def _acronyms_alike(one: str, two: str) -> bool:
     """One letter apart, by letters that sound the same: MSPA and MSBA."""
     if len(one) != len(two) or len(one) < 3:
@@ -78,6 +85,8 @@ class NameFixer:
         self._known = known
         self._share: dict[tuple[str, ...], float] = {}
         self._text: dict[tuple[str, ...], list[str]] = {}
+        self._loose = {tuple(w.lower() for w in map(_bare, name.split()) if w)
+                       for name, share in names.items() if share >= _TOWN}
         for name, share in [*names.items(), *((name, 1.0) for name in agenda)]:
             key = tuple(w.lower() for w in map(_bare, name.split()) if w)
             if key:
@@ -97,9 +106,20 @@ class NameFixer:
         for key in sorted(self._share, key=len, reverse=True):
             self._starts.setdefault(key[0], []).append(key)
 
-    def _is_known(self, word: str) -> bool:
-        return (len(word) < 2 or word[0].isdigit() or word in self._known
-                or word.lower() in self._known)
+    def _is_known(self, text: str) -> bool:
+        """
+        Is this an ordinary word? The word list lacks many, like "stormwater" and
+        "pollinators", but the speech model writes what it takes for a name with a
+        capital. So an unknown word counts as a misheard name only with one.
+        """
+        if re.search(r'\w\.\w', text):                     # a web address
+            return True
+        for word in re.split(r'[-/]', text):
+            word = re.sub(r"'(?:ll|d|ve|re|t)$", '', _bare(word))
+            if not (len(word) < 2 or word[0].isdigit() or word.islower()
+                    or word in self._known or word.lower() in self._known):
+                return False
+        return True
 
     def _right_already(self, words: list[str]) -> set[int]:
         taken: set[int] = set()
@@ -114,6 +134,7 @@ class NameFixer:
         """What to replace: (from, to, new words), in order, never overlapping."""
         raw = [_bare(w[2]) for w in words]
         low = [w.lower() for w in raw]
+        known = [self._is_known(w[2]) for w in words]
         taken = self._right_already(low)
         found = []
         for lo in range(len(words)):
@@ -121,12 +142,12 @@ class NameFixer:
                 # Names don't run across the end of a sentence.
                 if hi - lo > 1 and re.search(r'[.?!]\W*$', words[hi - 2][2]):
                     break
-                best = self._best(words, raw, low, lo, hi, taken)
+                best = self._best(words, raw, low, known, lo, hi, taken)
                 if best:
                     found.append((*best, lo, hi))
         result: list[tuple[int, int, list[Word]]] = []
         used: set[int] = set()
-        for _, name, lo, hi in sorted(found, key=lambda f: (f[0][1], f[0]), reverse=True):
+        for _, name, lo, hi in sorted(found, key=lambda f: (f[0][2], f[0]), reverse=True):
             if used.isdisjoint(range(lo, hi)):
                 used.update(range(lo, hi))
                 result.append((lo, hi, self._write(name, words[lo:hi])))
@@ -139,30 +160,31 @@ class NameFixer:
             done = hi
         return result + words[done:]
 
-    def _best(self, words, raw, low, lo, hi, taken):
+    def _best(self, words, raw, low, known, lo, hi, taken):
         """The best name for words[lo:hi] as (rank, name), or None."""
         candidates = set(self._by_sound.get(sound(''.join(low[lo:hi])), ()))
         for word in low[lo:hi]:
             candidates.update(self._by_word.get(word, ()))
-        if not all(self._is_known(w) for w in raw[lo:hi]):
+        if not all(known[lo:hi]):
             candidates |= self._first
         ranked = []
         for name in candidates:
-            score = self._score(words, raw, low, lo, hi, name, taken)
+            score = self._score(words, raw, low, known, lo, hi, name, taken)
             if score:
-                ranked.append(((name in self._first, score, self._share[name]), name))
+                shared = len(set(name) & set(low[lo:hi]))
+                ranked.append(((shared, name in self._first, score, self._share[name]), name))
         if not ranked:
             return None
         ranked.sort(reverse=True)
-        (first, score, share), name = ranked[0]
-        for (other_first, other_score, other_share), other in ranked[1:]:
+        (*best, score, share), name = ranked[0]
+        for (*other_best, other_score, other_share), other in ranked[1:]:
             # Two names fit equally well: only a much more used one may win.
-            if (other_first == first and score - other_score < 0.05
+            if (other_best == best and score - other_score < 0.05
                     and share < 3 * other_share and not set(other) >= set(name)):
                 return None
         return ranked[0]
 
-    def _score(self, words, raw, low, lo, hi, name, taken) -> float:
+    def _score(self, words, raw, low, known, lo, hi, name, taken) -> float:
         """How well a name fits words[lo:hi]; 0 if the proof is too thin."""
         head = tail = 0
         shared = min(hi - lo, len(name))
@@ -185,22 +207,34 @@ class NameFixer:
                          and _acronyms_alike(raw[old[0]], text[0]))
         if any(len(raw[i]) > 1 and raw[i].isupper() for i in old):
             return 0.0
-        score = alike(before, after)
-        length = len(sound(after))
-        if all(self._is_known(raw[i]) for i in old):
+        if any(re.search(r'[,;:]\W*$', words[i][2]) for i in old[:-1]):
+            return 0.0                          # "criteria, i.e." is not one name
+        # The rest of the name is proof, but "the" and "I" are not.
+        rest = [w for w in (*name[:head], *name[len(name) - tail:])
+                if len(w) > 2 and w not in ('the', 'and', 'for')]
+        score, length = alike(before, after), len(sound(after))
+        if score < _ALIKE_TOWN or _spelled_alike(before, after) < (0.4 if rest else 0.5):
+            return 0.0
+        if not rest and all(w in self._known or w.capitalize() in self._known for w in new):
+            return 0.0      # the speech model can spell "Princeton" by itself
+        listed = name in self._agenda
+        if all(known[i] for i in old):
             # Real words: only next to the rest of the name, when written like a
             # name in mid-sentence, and with exactly the same sound.
             opens = old[0] == 0 or re.search(r'[.?!]\W*$', words[old[0] - 1][2])
-            fits = (head or tail) and score == 1.0 and raw[old[0]][:1].isupper() and not (
+            fits = rest and score == 1.0 and raw[old[0]][:1].isupper() and not (
                 opens and not head)
             return score if fits else 0.0
-        if any(self._is_known(raw[i]) and raw[i].islower() for i in old):
-            return float(score == 1.0)      # an ordinary word is in there too
+        if any(known[i] for i in old):          # an ordinary word is in there too
+            small = any(known[i] and raw[i].islower() for i in old)
+            return score if score == 1.0 and (rest or listed or not small) else 0.0
+        if name in self._loose:
+            return score if score >= _ALIKE_TOWN else 0.0
         if first:
-            common = self._share[name] >= _COMMON and name not in self._agenda
-            return score if score >= (_ALIKE_COMMON if common and length >= 5 else _ALIKE) else 0.0
-        if head or tail:
             return score if score >= _ALIKE else 0.0
+        if rest:
+            rare = any(len(self._by_word[w]) < _MANY for w in rest)
+            return score if score >= (_ALIKE if rare else _ALIKE_ROAD) else 0.0
         return score if score == 1.0 and length >= 4 else 0.0
 
     def _write(self, name: tuple[str, ...], old: list[Word]) -> list[Word]:
