@@ -32,6 +32,7 @@
       <button type="button" class="source-tab active" data-src="url">URL</button>
       <button type="button" class="source-tab" data-src="sdi">SDI</button>
       <button type="button" class="source-tab" data-src="relay">Relay &#8594; YouTube</button>
+      <button type="button" class="source-tab" data-src="burn">Burnt-in &#8594; TelVue</button>
     </div>
 
     <form id="add-form" class="row">
@@ -44,6 +45,21 @@
       <button id="sdi-btn" class="btn-primary" type="submit">&#9654;&nbsp;Caption</button>
     </form>
     <div id="sdi-strip" class="sdi-strip" style="display:none"></div>
+
+    <div id="burn-panel" style="display:none">
+      <p class="relay-intro">Draw live captions into the picture and send it to a TelVue or any SRT/RTMP receiver. The output runs about 7&nbsp;s behind the source so words appear as they are spoken.</p>
+      <form id="burn-form" class="relay-fields">
+        <label class="relay-label">Source
+          <select id="burn-source"><option value="">OBS / encoder feed (RTMP)</option></select>
+        </label>
+        <div class="hint" id="burn-ingest-hint"></div>
+        <label class="relay-label">Destination
+          <input type="text" id="burn-dest" value="rtmp://localhost:1935/live/captioned" pattern="(srt|rtmps?|udp)://.+" title="Starts with srt://, rtmp:// or udp://" required>
+        </label>
+        <div class="hint" id="burn-pull-hint"></div>
+        <button id="burn-btn" class="btn-primary" type="submit">&#9654;&nbsp;Start</button>
+      </form>
+    </div>
 
     <div id="relay-panel" style="display:none">
       <p class="relay-intro">Bring a live RTMP feed in from OBS or a hardware encoder; we caption it with live ASR and re-stream A/V to YouTube with <strong>closed captions embedded</strong> (CEA-608/708). Captions are closed — viewers toggle them with the <em>CC</em> button.</p>

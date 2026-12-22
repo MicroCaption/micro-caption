@@ -11,6 +11,31 @@ function dotClass(status){
     :status==='ended'?'dot-ended':'dot-error';
 }
 
+// Live controls for captions drawn into the picture. They act on the running
+// feed without restarting it.
+function styleHtml(s){
+  const id=escH(s.id);
+  const btn=(label,title,change)=>
+    `<button type="button" title="${title}" onclick="styleSess('${id}',${change})">${label}</button>`;
+  return `<div class="card-style"><span>Captions <b class="style-size">${s.caption_style.size}</b></span>`+
+    btn('A&minus;','Smaller',"{size:-1}")+btn('A+','Larger',"{size:1}")+
+    btn('&#8593;','Move up',"{up:2}")+btn('&#8595;','Move down',"{up:-2}")+'</div>';
+}
+const _styles={};
+async function styleSess(id,{size=0,up=0}){
+  const st=_styles[id];
+  if(!st)return;
+  const body=new URLSearchParams(size
+    ?{size:st.size+size}
+    :{margin_percent:st.margin_percent+(st.position==='top'?-up:up)});
+  try{
+    const r=await fetch(API+'/api/session/'+id+'/caption-style',{method:'POST',body});
+    if(!r.ok)throw new Error((await r.json()).error);
+    _styles[id]=await r.json();
+  }catch(e){alert('Could not change the captions: '+e.message);}
+  refresh();
+}
+
 function cardHtml(s){
   const ended=s.status==='ended';
   const badge=s.source_type==='youtube'
@@ -48,6 +73,7 @@ function cardHtml(s){
 <div class="card-url">${escH(urlD)}</div>
 <div class="card-stats">${fmtUp(s.uptime_s)}&nbsp;&middot;&nbsp;${s.cue_count}&nbsp;cues</div>
 ${errHtml}${cueHtml}
+${!ended&&s.caption_style?styleHtml(s):''}
 <div class="card-footer">
   ${codeHtml}
   <div style="display:flex;gap:8px;align-items:center">
@@ -86,6 +112,11 @@ function _updateCard(card,s){
     _cards[s.id]=fresh;
     return;
   }
+  // The style is known only once the pipeline exists, after the card is drawn.
+  const sizeEl=card.querySelector('.style-size');
+  if(sizeEl&&s.caption_style)sizeEl.textContent=s.caption_style.size;
+  else if(s.caption_style&&s.status!=='ended')
+    card.querySelector('.card-footer').insertAdjacentHTML('beforebegin',styleHtml(s));
   const dot=card.querySelector('.dot');
   const lbl=card.querySelector('.card-status');
   const dotCls=dotClass(s.status);
@@ -139,6 +170,7 @@ async function refresh(){
       if(!liveIds.has(id)){_cards[id].remove();delete _cards[id];}
     }
     for(const s of data){
+      if(s.caption_style)_styles[s.id]=s.caption_style;
       if(_cards[s.id]){_updateCard(_cards[s.id],s);}
       else{_injectCard(grid,s);}
     }
@@ -191,6 +223,8 @@ function selectSource(src){
   show('relay-panel', src==='relay');
   if(src==='sdi')refreshSdi();
   if(src==='relay')prepareRelay();
+  show('burn-panel', src==='burn');
+  if(src==='burn')prepareBurn();
 }
 document.querySelectorAll('.source-tab').forEach(t=>
   t.addEventListener('click',()=>selectSource(t.dataset.src)));
@@ -271,6 +305,60 @@ if(relayForm){
       }else if(d.error){alert('Error: '+d.error);}
     }catch(e){alert('Request failed: '+e);}
     finally{btn.disabled=false; btn.textContent='▶ Start relay';}
+  });
+}
+
+// ── Burnt-in relay (TelVue): OBS feed or SDI in, captioned picture out ───
+async function prepareBurn(){
+  await prepareRelay();
+  const ep=_ingestEndpoint(_relaySource);
+  document.getElementById('burn-ingest-hint').textContent=
+    `For the OBS feed, stream from OBS to ${ep.server} with key ${ep.key} first.`;
+  showPullLink();
+  let devices=[];
+  try{devices=(await (await fetch(API+'/api/sdi/devices')).json()).devices||[];}
+  catch(e){/* OBS feed only */}
+  const sel=document.getElementById('burn-source'), prev=sel.value;
+  sel.innerHTML='<option value="">OBS / encoder feed (RTMP)</option>'+
+    devices.filter(d=>d.can_input).map(d=>{
+      const lock=d.signal_locked===true?' (signal)':d.signal_locked===false?' (no signal)':'';
+      return `<option value="sdi://${d.index}">SDI ${d.index} — ${escH(d.label)}${lock}</option>`;
+    }).join('');
+  sel.value=prev;
+  if(sel.selectedIndex<0)sel.selectedIndex=0;
+}
+
+// When the output goes to this machine's own RTMP server, show the link the
+// TelVue should pull.
+function showPullLink(){
+  const m=document.getElementById('burn-dest').value.trim()
+    .match(/^rtmp:\/\/(?:localhost|127\.0\.0\.1)(:\d+)?(\/.+)$/i);
+  const local=['localhost','127.0.0.1'].includes(location.hostname);
+  document.getElementById('burn-pull-hint').textContent=m
+    ?`Point the TelVue at rtmp://${local?'<this machine’s IP>':location.hostname}${m[1]||':1935'}${m[2]}`
+    :'';
+}
+document.getElementById('burn-dest')?.addEventListener('input',showPullLink);
+
+const burnForm=document.getElementById('burn-form');
+if(burnForm){
+  burnForm.addEventListener('submit',async e=>{
+    e.preventDefault();
+    const btn=document.getElementById('burn-btn');
+    const url=document.getElementById('burn-source').value||_relaySource;
+    const dest=document.getElementById('burn-dest').value.trim();
+    btn.disabled=true; btn.textContent='Starting…';
+    try{
+      const r=await fetch(API+'/api/start',{
+        method:'POST',
+        headers:{'Content-Type':'application/x-www-form-urlencoded'},
+        body:new URLSearchParams({url,dest,captions:'burn'}),
+      });
+      const d=await r.json();
+      if(d.session_id){await refresh(); await watchRelayStart(d.session_id);}
+      else if(d.error){alert('Error: '+d.error);}
+    }catch(e){alert('Request failed: '+e);}
+    finally{btn.disabled=false; btn.textContent='▶ Start';}
   });
 }
 

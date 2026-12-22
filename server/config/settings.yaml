@@ -50,6 +50,23 @@ io:
     # Where an encoder/OBS pushes so we can ingest it. Receiving a *push* needs a
     # small RTMP server (mediamtx) in front; we pull its local republish below.
     ingest_url: rtmp://localhost:1935/live/stream
+  burn_in:
+    # Relay with captions drawn into the picture (open captions), e.g. to a
+    # TelVue over SRT or RTMP. Overrides io.egress for these sessions.
+    fps: 30000/1001          # 29.97, to match the channel
+    caption_delay_ms: 6500   # A/V hold-back. Must exceed ASR latency (review_delay
+                             #   4.0 + inference) or words appear late.
+    width: 1920              # fixed output size. A DeckLink input falls back to
+    height: 1080             #   720x486 whenever SDI drops, and a receiver may not
+                             #   survive the picture changing size mid-stream.
+    srt_latency_ms: 500      # raise on a lossy network
+    font: DejaVu Sans Bold 18   # size is relative to a 640-wide picture
+    position: bottom         # bottom | top (top keeps clear of a lower banner)
+    margin_percent: 8        # distance from that edge, as % of picture height;
+                             #   raise it to sit just above a lower banner
+    rows: 2
+    max_chars: 32
+    hold_sec: 4.0            # clear the screen after this much silence
 
 # ── ASR engine ───────────────────────────────────────────────────────────────
 asr:
@@ -153,7 +170,7 @@ auth:
   google_client_id: ""               # from Google Cloud Console → APIs & Services → Credentials
   google_client_secret: ""           # same; use MC_AUTH_CLIENT_SECRET env var in production
   redirect_uri: "http://localhost:8765/auth/callback"
-  allowed_emails: []                 # e.g. [alice@example.com, bob@company.com] — empty = allow all
+  allowed_emails: []                 # required, e.g. [alice@example.com, bob@company.com]
   session_max_age: 86400             # seconds — 24 h
   session_secret: ""                 # generate: python -c "import secrets; print(secrets.token_hex(32))"
                                      # use MC_AUTH_SESSION_SECRET env var in production

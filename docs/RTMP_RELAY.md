@@ -69,3 +69,42 @@ picture (≈ ASR latency, default 2500 ms).
   + `GA94` caption SEI, then decodes the CEA-608 text back. No GPU/YouTube.
 - `server/scratch/egress_m3_test.py` — same against a file source.
 - `server/scratch/egress_spike.py` — the original embed feasibility proof.
+
+## Burnt-in captions (TelVue and other SRT/RTMP receivers)
+
+The dashboard's **Burnt-in → TelVue** tab draws the captions into the picture
+instead of embedding them, so they show on any receiver. Settings are under
+`io.burn_in` in `settings.yaml`.
+
+- **Source:** a DeckLink input directly (`sdi://N`), or the OBS feed through
+  mediamtx as above. Only one program can open an SDI input, so close OBS's
+  DeckLink source before using `sdi://N`.
+- **Destination, TelVue pulls a link (simplest):** keep mediamtx running and send to
+  `rtmp://localhost:1935/live/captioned`, then point the TelVue at
+  `rtmp://<this-machine-ip>:1935/live/captioned`. The link only works while a
+  session is running, starting about 7 s after it begins.
+  For a TelVue on another network, forward TCP 1935 to this machine and run
+  mediamtx with `server/scratch/mediamtx.public.yml` instead: outsiders can then
+  only read that one stream.
+- **Destination, SRT:** the HyperCaster listens, so add a Live Stream of type SRT
+  with a port there, then use `srt://<telvue-ip>:<port>` here.
+- **Destination, RTMP push:** `rtmp://<telvue-ip>/telvue-rtmp/<stream-name>`.
+  The application name `telvue-rtmp` is fixed by TelVue; the HyperCaster side
+  uses `127.0.0.1` with the same stream name.
+- Same thing without the dashboard:
+  ```bash
+  curl localhost:8765/api/start --data-urlencode url=sdi://0 \
+    --data-urlencode dest=srt://<telvue-ip>:<port> -d captions=burn
+  ```
+
+Caption size and height can be changed while the feed runs, with the buttons on
+the session's dashboard card or:
+```bash
+curl localhost:8765/api/session/<id>/caption-style -d size=22 -d margin_percent=24
+```
+
+A/V is held back `caption_delay_ms` (default 6.5 s) so words appear as they are
+spoken. If words show late, raise it. The TelVue adds its own delay on top.
+
+`server/scratch/burnin_loopback_test.py` checks the media path without a GPU,
+SDI card or TelVue.

@@ -83,6 +83,8 @@ def _apply_env_overrides(cfg: dict) -> None:
         'MC_IO_ADAPTER':           ('io', 'adapter'),
         'MC_ASR_PRIMARY':          ('asr', 'primary'),
         'MC_OUTPUT_WEBVTT_PORT':   ('output', 'webvtt', 'port'),
+        'MC_CAPTION_POSITION':     ('io', 'burn_in', 'position'),
+        'MC_CAPTION_MARGIN':       ('io', 'burn_in', 'margin_percent'),
         'MC_ALSA_DEVICE':          ('io', 'alsa', 'device'),
         'MC_AUTH_CLIENT_ID':       ('auth', 'google_client_id'),
         'MC_AUTH_CLIENT_SECRET':   ('auth', 'google_client_secret'),
@@ -99,6 +101,14 @@ def _apply_env_overrides(cfg: dict) -> None:
                 node[path[-1]] = int(val)
             except ValueError:
                 node[path[-1]] = val
+    auth = cfg.setdefault('auth', {})
+    if 'MC_AUTH_ENABLED' in os.environ:
+        auth['enabled'] = os.environ['MC_AUTH_ENABLED'].strip().lower() in (
+            '1', 'true', 'yes', 'on')
+    if 'MC_AUTH_ALLOWED_EMAILS' in os.environ:
+        auth['allowed_emails'] = [
+            e.strip() for e in os.environ['MC_AUTH_ALLOWED_EMAILS'].split(',')
+            if e.strip()]
 
 
 def main() -> None:
@@ -198,6 +208,8 @@ def main() -> None:
             # rolls it up itself.
             if sess.injector is not None:
                 sess.injector.push_text(norm.raw)
+            if sess.burnin is not None:
+                sess.burnin.push(norm.raw, result.start_time, result.end_time)
             if webvtt_server:
                 webvtt_server.on_caption(
                     normalizer.to_display_string(norm),
@@ -238,14 +250,15 @@ def main() -> None:
 
     # ── Session lifecycle ─────────────────────────────────────────────────────
 
-    def start_session(url: str, dest: str = '') -> str:
+    def start_session(url: str, dest: str = '', captions: str = 'embed') -> str:
         """
         Register a new session synchronously (returns session_id immediately),
         then resolve the CDN URL and start the adapter in a background thread.
 
         If *dest* is given, this is a **relay** session: the source is ingested,
         captioned, and re-muxed back out to *dest* (an RTMP endpoint) with the
-        captions embedded in the H.264 SEI.
+        captions embedded in the H.264 SEI, or drawn into the picture when
+        *captions* is ``burn``.
         """
         session_id = uuid.uuid4().hex[:8]
         dest = (dest or '').strip()
@@ -259,7 +272,7 @@ def main() -> None:
         else:
             source_type = 'stream'
         print(f'[Session] Starting {session_id} — type={source_type} '
-              f'url={url[:80]}' + (f' → {dest[:60]}' if dest else ''))
+              f'url={url[:80]}' + (f' → {dest.split("?")[0][:60]} ({captions})' if dest else ''))
 
         writer = WebVTTWriter()
         sess = Session(
@@ -336,11 +349,23 @@ def main() -> None:
                     # One pipeline taps audio for ASR *and* re-streams the A/V.
                     from microcaption.io.egress import (
                         EgressPipeline, CaptionInjector)
+                    from microcaption.caption.burnin import BurnInCaptions
                     eg_cfg = dict(cfg.get('io', {}).get('egress', {}))
-                    injector = CaptionInjector(
-                        cfg.get('caption', {}).get('packetizer', {}))
-                    sess.injector = injector
-                    adapter = EgressPipeline(url, dest, eg_cfg, injector=injector)
+                    if captions == 'burn':
+                        eg_cfg.update(cfg.get('io', {}).get('burn_in', {}))
+                        eg_cfg.setdefault(
+                            'signal_timeout_ms',
+                            cfg.get('io', {}).get('decklink', {}).get(
+                                'signal_timeout_ms', 6000))
+                        sess.burnin = BurnInCaptions(eg_cfg)
+                        adapter = EgressPipeline(url, dest, eg_cfg,
+                                                 burnin=sess.burnin)
+                    else:
+                        injector = CaptionInjector(
+                            cfg.get('caption', {}).get('packetizer', {}))
+                        sess.injector = injector
+                        adapter = EgressPipeline(url, dest, eg_cfg,
+                                                 injector=injector)
                 elif DeckLinkAdapter.handles(url):
                     # SDI input via Blackmagic DeckLink — sdi://<sub-device>.
                     dl_cfg = dict(cfg.get('io', {}).get('decklink', {}))

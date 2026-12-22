@@ -175,7 +175,7 @@ input[type=url]::placeholder { color: #2c2c2c; }
 .relay-copy:hover { color: #ddd; border-color: #2a7a3a; }
 .relay-fields { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; max-width: 480px; }
 .relay-label { display: flex; flex-direction: column; gap: 4px; color: #888; font-size: 0.75em; }
-.relay-label input { background: #141414; border: 1px solid #242424; border-radius: 4px;
+.relay-label input, .relay-label select { background: #141414; border: 1px solid #242424; border-radius: 4px;
   padding: 9px 12px; color: #ddd; font-family: monospace; font-size: 0.85em; }
 .relay-label input:focus { outline: none; border-color: #2a7a3a; }
 .relay-fields .btn-primary { align-self: flex-start; margin-top: 4px; }
@@ -185,3 +185,10 @@ input[type=url]::placeholder { color: #2c2c2c; }
   margin: 0 0 16px; }
 .relay-spec strong { color: #e0c25a; }
 .relay-spec em { color: #cfcfcf; font-style: normal; }
+
+/* Live burnt-in caption controls on a session card */
+.card-style { display: flex; align-items: center; gap: 6px; margin: 8px 0; color: #999; font-size: 0.75em; }
+.card-style span { margin-right: 4px; }
+.card-style button { background: #141414; border: 1px solid #242424; color: #bbb; border-radius: 4px;
+  min-width: 32px; padding: 4px 8px; cursor: pointer; }
+.card-style button:hover { color: #fff; border-color: #2a7a3a; }

@@ -17,6 +17,7 @@ class Session:
     pipeline: Any = None  # ASRPipeline — set after backend starts
     sed: Any = None       # SoundEventDetector — non-speech audio captioner (optional)
     injector: Any = None  # CaptionInjector — set for 'relay' (RTMP egress) sessions
+    burnin: Any = None    # BurnInCaptions — set for relay sessions with open captions
     dest: str = ''        # egress RTMP destination (relay sessions only)
     recent_cues: Deque = field(default_factory=lambda: deque(maxlen=50))
     sse_clients: List = field(default_factory=list)

@@ -93,7 +93,13 @@ auth:
 export MC_AUTH_CLIENT_ID="YOUR_CLIENT_ID.apps.googleusercontent.com"
 export MC_AUTH_CLIENT_SECRET="YOUR_CLIENT_SECRET"
 export MC_AUTH_SESSION_SECRET="YOUR_64_HEX_CHAR_SECRET"
+export MC_AUTH_ENABLED=true
+export MC_AUTH_ALLOWED_EMAILS="you@example.com,colleague@example.com"
+export MC_AUTH_REDIRECT_URI="https://microcap-proto.tail737e71.ts.net/auth/callback"
 ```
+
+With auth enabled, the server refuses to start if the client ID, client secret,
+session secret or allowed emails are missing.
 
 These map directly to the `auth.*` config keys via `_apply_env_overrides()` in `main.py`.
 

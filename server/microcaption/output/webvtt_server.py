@@ -72,6 +72,15 @@ class _AuthManager:
         self.cookie_secure   = bool(cfg.get('cookie_secure', False))
         self._jwks_client    = None
         self._jwks_lock      = threading.Lock()
+        # Each of these gaps would leave the login looking on but open.
+        missing = [what for what, ok in (
+            ('google_client_id', self.client_id),
+            ('google_client_secret', self.client_secret),
+            ('session_secret (32+ characters)', len(self.session_secret) >= 32),
+            ('allowed_emails', self.allowed_emails),
+        ) if not ok]
+        if missing:
+            raise ValueError('auth is enabled but not set up: ' + ', '.join(missing))
 
     def login_url(self, state: str) -> str:
         params = urllib.parse.urlencode({
@@ -147,12 +156,14 @@ class _AuthManager:
         return data.get('e')
 
     def is_allowed(self, email: str) -> bool:
-        if not self.allowed_emails:
-            return True
         return email.lower() in self.allowed_emails
 
 
 # ── HTTP handler ──────────────────────────────────────────────────────────────
+
+_SOURCE_SCHEMES = {'http', 'https', 'rtmp', 'rtmps', 'rtsp', 'rtsps', 'srt', 'sdi'}
+_DEST_SCHEMES = {'rtmp', 'rtmps', 'srt', 'udp'}
+
 
 class _Handler(BaseHTTPRequestHandler):
     _session_registry: Dict = {}
@@ -237,7 +248,10 @@ class _Handler(BaseHTTPRequestHandler):
 
         elif path == '/api/config':
             if self._require_auth() is None: return
-            self._send_json_raw(json.dumps(_Handler.config_snapshot, indent=2))
+            cfg = dict(_Handler.config_snapshot)
+            cfg['auth'] = {k: v for k, v in (cfg.get('auth') or {}).items()
+                           if 'secret' not in k}
+            self._send_json_raw(json.dumps(cfg, indent=2))
 
         elif path == '/api/queue':
             if self._require_auth() is None: return
@@ -328,6 +342,11 @@ class _Handler(BaseHTTPRequestHandler):
             if self._require_auth() is None: return
             self._post_stop(parts[2])
 
+        elif (parts[:2] == ['api', 'session'] and len(parts) == 4
+                and parts[3] == 'caption-style'):
+            if self._require_auth() is None: return
+            self._post_caption_style(parts[2])
+
         elif path == '/api/queue':
             if (email := self._require_auth()) is None: return
             self._post_queue_add(email)
@@ -343,20 +362,57 @@ class _Handler(BaseHTTPRequestHandler):
         params = urllib.parse.parse_qs(body)
         url = params.get('url', [''])[0].strip()
         dest = params.get('dest', [''])[0].strip()
+        captions = params.get('captions', ['embed'])[0].strip()
 
         if not url:
             self._send_json({'error': 'no url provided'}, 400)
             return
 
+        # Network sources and receivers only: a bare path or file:// here would
+        # let any caller read or overwrite files on this machine.
+        if '://' not in url:
+            url = 'https://' + url
+        if urllib.parse.urlparse(url).scheme.lower() not in _SOURCE_SCHEMES:
+            self._send_json({'error': 'unsupported source address'}, 400)
+            return
+        if dest and urllib.parse.urlparse(dest).scheme.lower() not in _DEST_SCHEMES:
+            self._send_json(
+                {'error': 'destination must start with rtmp://, srt:// or udp://'},
+                400)
+            return
+        if captions not in ('embed', 'burn'):
+            self._send_json({'error': 'captions must be embed or burn'}, 400)
+            return
+
         session_id = ''
         cb = _Handler.start_callback
         if cb:
-            session_id = cb(url, dest)
+            session_id = cb(url, dest, captions)
 
         self._send_json({
             'session_id': session_id,
             'player_url': f'/player?id={session_id}',
         })
+
+    def _post_caption_style(self, session_id: str) -> None:
+        """Restyle a live burnt-in session: size, position, margin_percent."""
+        length = int(self.headers.get('Content-Length', 0))
+        params = urllib.parse.parse_qs(
+            self.rfile.read(length).decode(errors='replace'))
+        sess = _Handler._session_registry.get(session_id)
+        if not sess or getattr(sess, 'burnin', None) is None or not sess.adapter:
+            self._send_json({'error': 'no burnt-in session with that id'}, 404)
+            return
+        try:
+            style = sess.adapter.set_caption_style(
+                size=float(params['size'][0]) if 'size' in params else None,
+                position=params.get('position', [None])[0],
+                margin_percent=(float(params['margin_percent'][0])
+                                if 'margin_percent' in params else None))
+        except (ValueError, OverflowError) as exc:
+            self._send_json({'error': str(exc)}, 400)
+            return
+        self._send_json(style)
 
     def _post_stop(self, session_id: str) -> None:
         cb = _Handler.stop_callback
@@ -406,6 +462,10 @@ class _Handler(BaseHTTPRequestHandler):
                 'status': s.status,
                 'error': s.error or None,
                 'code': s.code,
+                'caption_style': (
+                    s.adapter.caption_style
+                    if getattr(s, 'burnin', None) is not None and s.adapter
+                    else None),
             })
         return json.dumps(data)
 
@@ -505,7 +565,8 @@ class _Handler(BaseHTTPRequestHandler):
             return 'dev@local'
         val = _parse_cookie(self.headers.get('Cookie', ''), _Handler._auth.cookie_name)
         email = _Handler._auth.verify_cookie(val) if val else None
-        if email is None:
+        # Checked every time, so removing an email ends that person's access.
+        if email is None or not _Handler._auth.is_allowed(email):
             self._send_json({'error': 'unauthorized'}, 401)
             return None
         return email
@@ -632,7 +693,7 @@ class _Handler(BaseHTTPRequestHandler):
         # Which sub-devices are currently owned by a live SDI session.
         in_use = {}
         for s in list(self._session_registry.values()):
-            if getattr(s, 'source_type', '') == 'sdi' and s.status in ('starting', 'live'):
+            if s.url.lower().startswith('sdi://') and s.status in ('starting', 'live'):
                 try:
                     in_use[int(s.url.split('://', 1)[1])] = s.id
                 except (ValueError, IndexError):
