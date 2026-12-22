@@ -30,6 +30,8 @@ def main() -> None:
     parser.add_argument('state', help='full name, e.g. Massachusetts')
     parser.add_argument('--recording', help='measure: audio or video file of a meeting')
     parser.add_argument('--strength', type=float, help='measure: try another strength')
+    parser.add_argument('--no-cuda-graphs', action='store_true',
+                        help="use the plain GPU decoding loop")
     parser.add_argument('--model', default=DEFAULT_MODEL)
     args = parser.parse_args()
 
@@ -41,6 +43,8 @@ def main() -> None:
     os.makedirs(cache, exist_ok=True)
     with open(os.path.join(_SERVER, 'config', 'settings.yaml')) as f:
         asr = yaml.safe_load(f)['asr']
+    if args.no_cuda_graphs:
+        asr['parakeet']['cuda_graphs'] = False
 
     if args.step in ('make', 'build'):
         from tools.lexicon.build import build

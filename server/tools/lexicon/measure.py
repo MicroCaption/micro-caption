@@ -52,15 +52,22 @@ def transcribe(path: str, asr: dict, backend) -> dict:
     cues = []
     pipeline.set_caption_callback(lambda c: cues.append([c.start_time, c.end_time, c.text]))
     pipeline.start()
+
+    def check():
+        if not pipeline._worker.is_alive():
+            raise SystemExit('The speech model crashed; see the error above.')
+
     audio, step = _audio(path), _RATE // 10
     # Trailing silence makes the pipeline release its last words.
     audio = np.concatenate([audio, np.zeros(_RATE * 8, dtype=np.float32)])
     for at in range(0, len(audio), step):
         while pipeline._audio_q.qsize() > 50:   # a full queue would drop audio
+            check()
             time.sleep(0.002)
         chunk = audio[at:at + step]
         pipeline.on_audio(AudioChunk(chunk, (at + len(chunk)) / _RATE))
     while not pipeline._audio_q.empty():
+        check()
         time.sleep(0.05)
     pipeline.stop()
     ms = np.array(timed.ms)
@@ -137,7 +144,14 @@ def measure(recording: str, lexicon_path: str, out: str, asr: dict, model: str,
         live['strength'] = strength
     backend = ParakeetBackend(asr['parakeet'])
     backend.load()
-    before = transcribe(recording, asr, backend)
+    saved = out.replace('.json', '.before.json')   # lets a stopped run carry on
+    if os.path.exists(saved):
+        with open(saved, encoding='utf-8') as f:
+            before = json.load(f)
+    else:
+        before = transcribe(recording, asr, backend)
+        with open(saved, 'w', encoding='utf-8') as f:
+            json.dump(before, f)
     backend.boost(live['phrases'], live['strength'])
     after = transcribe(recording, asr, backend)
     backend.unload()

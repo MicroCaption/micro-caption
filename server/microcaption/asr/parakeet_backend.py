@@ -28,6 +28,8 @@ class ParakeetBackend:
         self._time_stride: float = config.get('time_stride', 0.08)
         # Local names to favour while decoding (see lexicon.py).
         self._phrases: list[str] = list(config.get('phrases') or [])
+        # NeMo's faster GPU decoding loop. Off = the plain loop, a little slower.
+        self._cuda_graphs: bool = bool(config.get('cuda_graphs', True))
         self._strength: float = float(config.get('strength', 0.0))
         self._model = None
 
@@ -43,6 +45,13 @@ class ParakeetBackend:
             model_name=self._model_name, map_location=torch.device('cpu'))
         self._model = self._model.to(self._device)
         self._model.eval()
+        if not self._cuda_graphs:
+            from omegaconf import open_dict  # type: ignore
+            decoding = self._model.cfg.decoding
+            with open_dict(decoding):
+                decoding.greedy.use_cuda_graph_decoder = False
+                decoding.compute_timestamps = True
+            self._model.change_decoding_strategy(decoding, verbose=False)
         if self._phrases and self._strength > 0:
             import copy
             plain = copy.deepcopy(self._model.cfg.decoding)
