@@ -147,7 +147,17 @@ class GpuMemoryLimitTest(unittest.TestCase):
         cuda = mock.Mock()
         cuda.is_available.return_value = True
         cuda.get_device_properties.return_value.total_memory = total_gib * 1024 ** 3
-        return types.SimpleNamespace(cuda=cuda, device=lambda d: d)
+
+        def device(name):
+            _, _, index = name.partition(':')
+            return types.SimpleNamespace(index=int(index) if index else None)
+
+        def set_fraction(fraction, dev):
+            # Real torch rejects a device without an index.
+            if not isinstance(dev, int):
+                raise ValueError(f'Expected an index, but got: {dev}')
+        cuda.set_per_process_memory_fraction.side_effect = set_fraction
+        return types.SimpleNamespace(cuda=cuda, device=device)
 
     def _limit(self, limit, total=8, device='cuda'):
         torch = self._torch(total)
@@ -156,10 +166,13 @@ class GpuMemoryLimitTest(unittest.TestCase):
         return torch.cuda.set_per_process_memory_fraction
 
     def test_limit_is_a_share_of_the_card(self):
-        self._limit(4.0).assert_called_once_with(0.5, 'cuda')
+        self._limit(4.0).assert_called_once_with(0.5, 0)
 
     def test_limit_above_the_card_is_the_whole_card(self):
-        self._limit(12.0).assert_called_once_with(1.0, 'cuda')
+        self._limit(12.0).assert_called_once_with(1.0, 0)
+
+    def test_limit_follows_the_configured_card(self):
+        self._limit(4.0, device='cuda:1').assert_called_once_with(0.5, 1)
 
     def test_zero_or_cpu_sets_nothing(self):
         self._limit(0).assert_not_called()

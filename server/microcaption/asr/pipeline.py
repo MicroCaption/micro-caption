@@ -127,7 +127,8 @@ def _limit_gpu_memory(limit_gib: float, device: str = 'cuda') -> None:
         if not torch.cuda.is_available():
             print('[ASR] gpu_memory_limit_gib ignored: no CUDA device')
             return
-        dev = torch.device(device)
+        # The limit call needs a card number and rejects plain 'cuda'.
+        dev = torch.device(device).index or 0
         total = torch.cuda.get_device_properties(dev).total_memory
         torch.cuda.set_per_process_memory_fraction(
             min(1.0, limit_gib * 1024 ** 3 / total), dev)
