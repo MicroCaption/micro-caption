@@ -154,6 +154,10 @@ class _AuthManager:
 
 # ── HTTP handler ──────────────────────────────────────────────────────────────
 
+_SOURCE_SCHEMES = {'http', 'https', 'rtmp', 'rtmps', 'rtsp', 'rtsps', 'srt', 'sdi'}
+_DEST_SCHEMES = {'rtmp', 'rtmps', 'srt', 'udp'}
+
+
 class _Handler(BaseHTTPRequestHandler):
     _session_registry: Dict = {}
     _registry_lock: threading.Lock = None
@@ -237,7 +241,10 @@ class _Handler(BaseHTTPRequestHandler):
 
         elif path == '/api/config':
             if self._require_auth() is None: return
-            self._send_json_raw(json.dumps(_Handler.config_snapshot, indent=2))
+            cfg = dict(_Handler.config_snapshot)
+            cfg['auth'] = {k: v for k, v in (cfg.get('auth') or {}).items()
+                           if 'secret' not in k}
+            self._send_json_raw(json.dumps(cfg, indent=2))
 
         elif path == '/api/queue':
             if self._require_auth() is None: return
@@ -354,6 +361,18 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json({'error': 'no url provided'}, 400)
             return
 
+        # Network sources and receivers only: a bare path or file:// here would
+        # let any caller read or overwrite files on this machine.
+        if '://' not in url:
+            url = 'https://' + url
+        if urllib.parse.urlparse(url).scheme.lower() not in _SOURCE_SCHEMES:
+            self._send_json({'error': 'unsupported source address'}, 400)
+            return
+        if dest and urllib.parse.urlparse(dest).scheme.lower() not in _DEST_SCHEMES:
+            self._send_json(
+                {'error': 'destination must start with rtmp://, srt:// or udp://'},
+                400)
+            return
         if captions not in ('embed', 'burn'):
             self._send_json({'error': 'captions must be embed or burn'}, 400)
             return
