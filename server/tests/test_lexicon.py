@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import date
 
 from microcaption.asr.lexicon import phrases_from_config
 from tools.lexicon.build import _allowed, verify
@@ -29,20 +30,38 @@ class TestLoading(unittest.TestCase):
 
 
 class TestVerify(unittest.TestCase):
-    docs = {'u1': 'Meeting at the BYAM School, 25 Maple Road.', 'u2': 'Byam School roof.'}
+    docs = {'u1': 'Meeting at the BYAM School, 25 Maple Rd.', 'u2': 'Byam School roof.'}
+
+    def _names(self, terms, docs=None, streets=()):
+        return [(k['term'], k['documents']) for k in verify(
+            [{'term': t, 'kind': k} for t, k in terms], docs or self.docs, set(streets))]
 
     def test_invented_names_are_dropped(self):
-        terms = [{'term': 'Byam School', 'kind': 'school'},
-                 {'term': 'Biome School', 'kind': 'school'}]
-        kept = verify(terms, self.docs)
-        self.assertEqual([(k['term'], k['documents']) for k in kept], [('Byam School', 2)])
+        self.assertEqual(self._names([('Byam School', 'school'), ('Biome School', 'school')]),
+                         [('Byam School', 2)])
 
     def test_part_of_a_word_is_not_a_match(self):
-        self.assertEqual(verify([{'term': 'Bya', 'kind': 'place'}], self.docs), [])
+        self.assertEqual(self._names([('Bya', 'place')]), [])
 
-    def test_spoken_form_needs_known_words(self):
-        self.assertTrue(_allowed('Byam', {'byam', 'school'}))
-        self.assertFalse(_allowed('Byam Academy', {'byam', 'school'}))
+    def test_street_spellings_merge_and_must_be_on_the_map(self):
+        terms = [('Maple Rd', 'street'), ('Maple Road', 'street')]
+        self.assertEqual(self._names(terms, streets=['maple road']), [('Maple Road', 1)])
+        self.assertEqual(self._names(terms), [])
+
+    def test_payroll_and_former_people_are_dropped(self):
+        year = date.today().year
+        docs = {'pay': f'Report {year}\nPat Doe  Clerk  $51,200.00',
+                'old': 'Members in 2009\nLee Roe, Chair',
+                'now': f'Members in {year}\nSam Poe, Chair'}
+        people = [(n, 'official') for n in ('Pat Doe', 'Lee Roe', 'Sam Poe')]
+        self.assertEqual(self._names(people, docs), [('Sam Poe', 1)])
+
+    def test_spoken_forms(self):
+        known, ordinary = {'byam', 'school', 'hope', 'street'}, {'hope', 'school', 'street'}
+        self.assertTrue(_allowed('Byam', known, ordinary))
+        self.assertTrue(_allowed('Hope Street', known, ordinary))
+        self.assertFalse(_allowed('Hope', known, ordinary))
+        self.assertFalse(_allowed('Byam Academy', known, ordinary))
 
 
 class TestDifferences(unittest.TestCase):

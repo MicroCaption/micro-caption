@@ -10,7 +10,8 @@ import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
 
-_AGENT = 'Mozilla/5.0 (compatible; MicroCap-lexicon-builder)'
+_AGENT = 'Mozilla/5.0 (compatible; lexicon-builder)'
+_MAP_AGENT = 'lexicon-builder/1.0'   # map servers refuse browser-like names
 _MAX_BYTES = 40_000_000
 
 
@@ -63,11 +64,16 @@ def get(url: str, cache: str, data: bytes | None = None) -> dict:
     if urllib.parse.urlsplit(url).scheme not in ('http', 'https'):
         raise OSError(f'not a web address: {url}')
     time.sleep(0.5)   # be gentle with small town web servers
-    req = urllib.request.Request(url, data=data, headers={'User-Agent': _AGENT})
+    req = urllib.request.Request(url, data=data, headers={
+        'User-Agent': _MAP_AGENT if data else _AGENT})
     with urllib.request.urlopen(req, timeout=180 if data else 60) as resp:
         final, body = resp.geturl(), resp.read(_MAX_BYTES)
         kind = resp.headers.get('Content-Type', '')
         charset = resp.headers.get_content_charset() or 'utf-8'
+    if data and 'json' not in kind:   # an error page, sent as if it were a success
+        raise OSError(f'reply was {kind!r}, not JSON')
+    if data and b'"remark": "runtime error' in body:   # timed out part way: names missing
+        raise OSError('the map server gave up part way')
     links: list = []
     if body[:5] == b'%PDF-':
         run = subprocess.run(['pdftotext', '-layout', '-', '-'],

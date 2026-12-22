@@ -10,11 +10,13 @@ name of the town.
 
 - `build`: Claude finds the town's public pages, reads them and lists the names.
   A name is kept only if it is literally in a downloaded page or in OpenStreetMap,
-  and each one records where it came from. Private residents are left out.
+  and each one records where it came from. Private residents, payroll tables and
+  former officials are left out.
 - `hear`: synthetic voices say every name to the speech model. Names it already
   gets right are not boosted.
 
-The result is `config/lexicons/<town>-<state>.json`. To use it, set `asr.lexicon`
+The result is `config/lexicons/<town>-<state>.json`. It stays on the machine and out
+of git, because it holds people's names. To use it, set `asr.lexicon`
 in `config/settings.yaml` or `MC_ASR_LEXICON`, and restart the server.
 
 Another town is the same command with another name. Downloads are cached in
@@ -31,5 +33,6 @@ The judgements are made from text, not by listening, so spot-check some by ear.
 
 ## Needs
 
-The `claude` command signed in, `pdftotext`, `ffmpeg`, `uv`, and the GPU for
+The `claude` command signed in, `pdftotext`, `ffmpeg`, `uv`, a word list in
+`/usr/share/dict/words` (package `wamerican`), and the GPU for
 `hear` and `measure`. Don't run those two during a broadcast.

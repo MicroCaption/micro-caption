@@ -24,8 +24,8 @@ def _limit_gpu() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog='tools/lexicon.sh', description=__doc__)
-    parser.add_argument('step', choices=['make', 'build', 'hear', 'measure'],
-                        help='make = build, then hear')
+    parser.add_argument('step', choices=['make', 'build', 'speak', 'hear', 'measure'],
+                        help='make = build, then hear; speak = only the voice clips for hear')
     parser.add_argument('town', help='official spelling, e.g. Chelmsford')
     parser.add_argument('state', help='full name, e.g. Massachusetts')
     parser.add_argument('--recording', help='measure: audio or video file of a meeting')
@@ -49,6 +49,9 @@ def main() -> None:
     if args.step in ('make', 'build'):
         from tools.lexicon.build import build
         build(args.town, args.state, lexicon, cache, args.model)
+    if args.step == 'speak':
+        from tools.lexicon.hear import speak
+        speak(lexicon, cache)
     if args.step in ('make', 'hear'):
         from tools.lexicon.hear import hear
         _limit_gpu()

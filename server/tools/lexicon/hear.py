@@ -69,11 +69,21 @@ def _score(backend, clips: dict[str, list[str]]) -> dict[str, dict]:
     return result
 
 
+def _phrases(lexicon: dict) -> list[str]:
+    return list(dict.fromkeys(s['text'] for t in lexicon['terms'] for s in t['say']))
+
+
+def speak(path: str, cache: str) -> None:
+    """Make the clips ahead of time. Uses the processor only, not the GPU."""
+    with open(path, encoding='utf-8') as f:
+        _speak(_phrases(json.load(f)), os.path.join(cache, 'clips'))
+
+
 def hear(path: str, cache: str, parakeet: dict) -> None:
     from microcaption.asr.parakeet_backend import ParakeetBackend
     with open(path, encoding='utf-8') as f:
         lexicon = json.load(f)
-    phrases = list(dict.fromkeys(s['text'] for t in lexicon['terms'] for s in t['say']))
+    phrases = _phrases(lexicon)
     clips = _speak(phrases, os.path.join(cache, 'clips'))
 
     plain = ParakeetBackend(parakeet)

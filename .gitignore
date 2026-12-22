@@ -63,3 +63,6 @@ server/auto.key
 
 # Caption size and box last applied on the dashboard
 server/config/caption_style.json*
+
+# Town lexicons: built on each machine by server/tools/lexicon.sh
+server/config/lexicons/
