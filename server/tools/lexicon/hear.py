@@ -86,16 +86,20 @@ def hear(path: str, cache: str, parakeet: dict) -> None:
     phrases = _phrases(lexicon)
     clips = _speak(phrases, os.path.join(cache, 'clips'))
 
-    plain = ParakeetBackend(parakeet)
-    plain.load()
-    before = _score(plain, clips)
-    plain.unload()
+    backend = ParakeetBackend(parakeet)
+    backend.load()
+    saved = os.path.join(cache, 'heard-plain.json')   # lets a stopped run carry on
+    before = {}
+    if os.path.exists(saved):
+        with open(saved, encoding='utf-8') as f:
+            before = json.load(f)
+    before.update(_score(backend, {p: c for p, c in clips.items() if p not in before}))
+    with open(saved, 'w', encoding='utf-8') as f:
+        json.dump(before, f)
     missed = [p for p in phrases if before[p]['right'] < len(VOICES)]
-
-    boosted = ParakeetBackend({**parakeet, 'phrases': missed})
-    boosted.load()
-    after = _score(boosted, clips)
-    boosted.unload()
+    backend.boost(missed)
+    after = _score(backend, clips)
+    backend.unload()
 
     for term in lexicon['terms']:
         for form in term['say']:

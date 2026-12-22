@@ -43,13 +43,10 @@ class _Timed:
         return words
 
 
-def transcribe(path: str, asr: dict, phrases: list[str]) -> dict:
+def transcribe(path: str, asr: dict, backend) -> dict:
     """Run a recording through the live pipeline, as fast as the GPU allows."""
-    from microcaption.asr.parakeet_backend import ParakeetBackend
     from microcaption.asr.pipeline import ASRPipeline
     from microcaption.io.base import AudioChunk
-    backend = ParakeetBackend({**asr.get('parakeet', {}), 'phrases': phrases})
-    backend.load()
     timed = _Timed(backend)
     pipeline = ASRPipeline(asr, shared_backend=timed)
     cues = []
@@ -66,7 +63,6 @@ def transcribe(path: str, asr: dict, phrases: list[str]) -> dict:
     while not pipeline._audio_q.empty():
         time.sleep(0.05)
     pipeline.stop()
-    backend.unload()
     ms = np.array(timed.ms)
     return {'cues': cues, 'ms_mean': float(ms.mean()), 'ms_p95': float(np.percentile(ms, 95)),
             'ms_max': float(ms.max())}
@@ -134,11 +130,16 @@ def measure(recording: str, lexicon_path: str, out: str, asr: dict, model: str,
             without: list[str]) -> None:
     with open(lexicon_path, encoding='utf-8') as f:
         lexicon = json.load(f)
-    before = transcribe(recording, asr, [])
+    from microcaption.asr.parakeet_backend import ParakeetBackend
+    backend = ParakeetBackend(asr['parakeet'])
+    backend.load()
+    before = transcribe(recording, asr, backend)
     phrases = list(dict.fromkeys(
         s['text'] for t in lexicon['terms'] if t['kind'] not in without
         for s in t['say'] if s['boost']))
-    after = transcribe(recording, asr, phrases)
+    backend.boost(phrases)
+    after = transcribe(recording, asr, backend)
+    backend.unload()
     diffs = differences(before['cues'], after['cues'])
     judge(diffs, lexicon, model)
     verdicts = [d['better'] for d in diffs]

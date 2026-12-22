@@ -44,36 +44,37 @@ class ParakeetBackend:
         self._model = self._model.to(self._device)
         self._model.eval()
         if self._phrases and self._boost > 0:
+            import copy
+            plain = copy.deepcopy(self._model.cfg.decoding)
             try:
-                self._apply_phrases()
+                self.boost(self._phrases)
             except Exception as exc:
                 # Captions without local names beat no captions.
                 print(f'[Parakeet] ⚠ phrase boosting unavailable ({exc!r})')
-                self._model.change_decoding_strategy(self._plain_decoding, verbose=False)
+                self._model.change_decoding_strategy(plain, verbose=False)
         print(f'[Parakeet] Loaded {self._model_name} on {self._device}')
 
-    def _apply_phrases(self) -> None:
+    def boost(self, phrases: list[str]) -> None:
         """
-        Favour the lexicon's phrases during decoding (NeMo GPU phrase boosting).
+        Favour these phrases during decoding (NeMo GPU phrase boosting).
 
         The phrase tree is built once here. Turning timestamps on in the same
         call matters: otherwise the first transcribe_words() would rebuild it.
         """
         import copy
         from omegaconf import open_dict  # type: ignore
-        self._plain_decoding = copy.deepcopy(self._model.cfg.decoding)
         decoding = copy.deepcopy(self._model.cfg.decoding)
         with open_dict(decoding):
             decoding.strategy = 'greedy_batch'
             decoding.compute_timestamps = True
             decoding.greedy.boosting_tree = {
-                'key_phrases_list': self._phrases,
+                'key_phrases_list': phrases,
                 'context_score': 1.0,
                 'depth_scaling': 2.0,
             }
             decoding.greedy.boosting_tree_alpha = self._boost
         self._model.change_decoding_strategy(decoding, verbose=False)
-        print(f'[Parakeet] Boosting {len(self._phrases)} phrases at {self._boost}')
+        print(f'[Parakeet] Boosting {len(phrases)} phrases at {self._boost}')
 
     def transcribe(self, samples: np.ndarray) -> str:
         if self._model is None:
