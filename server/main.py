@@ -14,6 +14,7 @@ Multiple streams can run concurrently — each gets its own card in the control 
 Environment variable overrides (prefix MC_):
   MC_CONFIG               path to config file
   MC_ASR_PRIMARY          parakeet | whisper
+  MC_ASR_LEXICON          town lexicon file; empty = none
   MC_OUTPUT_WEBVTT_PORT   8765
 """
 
@@ -113,6 +114,7 @@ def _apply_env_overrides(cfg: dict) -> None:
     _overrides = {
         'MC_IO_ADAPTER':           ('io', 'adapter'),
         'MC_ASR_PRIMARY':          ('asr', 'primary'),
+        'MC_ASR_LEXICON':          ('asr', 'lexicon'),
         'MC_OUTPUT_WEBVTT_PORT':   ('output', 'webvtt', 'port'),
         'MC_ALSA_DEVICE':          ('io', 'alsa', 'device'),
         'MC_AUTH_CLIENT_ID':       ('auth', 'google_client_id'),

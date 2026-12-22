@@ -1,0 +1,57 @@
+"""Command line for the town lexicon tools. See README.md in this folder."""
+
+import argparse
+import os
+import re
+import sys
+
+import yaml
+
+_SERVER = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, _SERVER)
+
+from tools.lexicon.ai import DEFAULT_MODEL  # noqa: E402
+
+_STATES = {'massachusetts': 'ma', 'new hampshire': 'nh'}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog='tools/lexicon.sh', description=__doc__)
+    parser.add_argument('step', choices=['make', 'build', 'hear', 'measure'],
+                        help='make = build, then hear')
+    parser.add_argument('town', help='official spelling, e.g. Chelmsford')
+    parser.add_argument('state', help='full name, e.g. Massachusetts')
+    parser.add_argument('--recording', help='measure: audio or video file of a meeting')
+    parser.add_argument('--strength', type=float, help='boost strength to try')
+    parser.add_argument('--model', default=DEFAULT_MODEL)
+    args = parser.parse_args()
+
+    slug = re.sub(r'[^a-z0-9]+', '-', args.town.lower()).strip('-')
+    state = args.state.lower()
+    slug += '-' + _STATES.get(state, re.sub(r'[^a-z]+', '-', state))
+    lexicon = os.path.join(_SERVER, 'config', 'lexicons', f'{slug}.json')
+    cache = os.path.join(_SERVER, 'logs', 'lexicon', slug)
+    os.makedirs(cache, exist_ok=True)
+    with open(os.path.join(_SERVER, 'config', 'settings.yaml')) as f:
+        asr = yaml.safe_load(f)['asr']
+    if args.strength is not None:
+        asr['parakeet']['boost_strength'] = args.strength
+
+    if args.step in ('make', 'build'):
+        from tools.lexicon.build import build
+        build(args.town, args.state, lexicon, cache, args.model)
+    if args.step in ('make', 'hear'):
+        from tools.lexicon.hear import hear
+        hear(lexicon, cache, asr['parakeet'])
+    if args.step == 'measure':
+        if not args.recording:
+            parser.error('measure needs --recording')
+        from tools.lexicon.measure import measure
+        name = os.path.splitext(os.path.basename(args.recording))[0]
+        out = os.path.join(cache, f"measure-{name}-{asr['parakeet']['boost_strength']}.json")
+        measure(args.recording, lexicon, out, asr, args.model)
+        print(f'Details: {out}')
+
+
+if __name__ == '__main__':
+    main()

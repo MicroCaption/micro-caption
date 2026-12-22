@@ -26,6 +26,9 @@ class ParakeetBackend:
         # seconds (older versions only give integer offsets). 0.08 s = 10 ms
         # window stride × 8× subsampling for the 0.6b conformer encoder.
         self._time_stride: float = config.get('time_stride', 0.08)
+        # Local names to favour while decoding (see lexicon.py).
+        self._phrases: list[str] = list(config.get('phrases') or [])
+        self._boost: float = float(config.get('boost_strength', 1.0))
         self._model = None
 
     def load(self) -> None:
@@ -36,7 +39,37 @@ class ParakeetBackend:
         self._model = nemo_asr.models.ASRModel.from_pretrained(model_name=self._model_name)
         self._model = self._model.to(self._device)
         self._model.eval()
+        if self._phrases and self._boost > 0:
+            try:
+                self._apply_phrases()
+            except Exception as exc:
+                # Captions without local names beat no captions.
+                print(f'[Parakeet] ⚠ phrase boosting unavailable ({exc!r})')
+                self._model.change_decoding_strategy(self._plain_decoding, verbose=False)
         print(f'[Parakeet] Loaded {self._model_name} on {self._device}')
+
+    def _apply_phrases(self) -> None:
+        """
+        Favour the lexicon's phrases during decoding (NeMo GPU phrase boosting).
+
+        The phrase tree is built once here. Turning timestamps on in the same
+        call matters: otherwise the first transcribe_words() would rebuild it.
+        """
+        import copy
+        from omegaconf import open_dict  # type: ignore
+        self._plain_decoding = copy.deepcopy(self._model.cfg.decoding)
+        decoding = copy.deepcopy(self._model.cfg.decoding)
+        with open_dict(decoding):
+            decoding.strategy = 'greedy_batch'
+            decoding.compute_timestamps = True
+            decoding.greedy.boosting_tree = {
+                'key_phrases_list': self._phrases,
+                'context_score': 1.0,
+                'depth_scaling': 2.0,
+            }
+            decoding.greedy.boosting_tree_alpha = self._boost
+        self._model.change_decoding_strategy(decoding, verbose=False)
+        print(f'[Parakeet] Boosting {len(self._phrases)} phrases at {self._boost}')
 
     def transcribe(self, samples: np.ndarray) -> str:
         if self._model is None:

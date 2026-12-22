@@ -1,0 +1,35 @@
+# Town lexicon
+
+Teaches MicroCap a town's names (officials, boards, schools, streets, projects)
+so the captions spell them right. Nobody types a list: the only input is the
+name of the town.
+
+    ./tools/lexicon.sh make Chelmsford Massachusetts
+
+`make` runs two steps, which can also be run alone:
+
+- `build`: Claude finds the town's public pages, reads them and lists the names.
+  A name is kept only if it is literally in a downloaded page or in OpenStreetMap,
+  and each one records where it came from. Private residents are left out.
+- `hear`: synthetic voices say every name to the speech model. Names it already
+  gets right are not boosted.
+
+The result is `config/lexicons/<town>-<state>.json`. To use it, set `asr.lexicon`
+in `config/settings.yaml` or `MC_ASR_LEXICON`, and restart the server.
+
+Another town is the same command with another name. Downloads are cached in
+`logs/lexicon/<town>`; delete that folder to refresh everything, for example after
+an election.
+
+## Checking it on a real meeting
+
+    ./tools/lexicon.sh measure Chelmsford Massachusetts --recording meeting.wav
+
+This captions the recording with and without the lexicon through the live
+pipeline and has Claude judge every difference without knowing which is which.
+The judgements are made from text, not by listening, so spot-check some by ear.
+
+## Needs
+
+The `claude` command signed in, `pdftotext`, `ffmpeg`, `uv`, and the GPU for
+`hear` and `measure`. Don't run those two during a broadcast.

@@ -72,6 +72,9 @@ io:
 asr:
   primary: parakeet   # parakeet | whisper  (parakeet primary, whisper hot-standby fallback)
   preload_fallback: true   # load Whisper at startup too, so Parakeet→Whisper failover is instant
+  # Local names to listen for, one file per town, built by tools/lexicon.
+  # Example: config/lexicons/chelmsford-ma.json   Empty = none.
+  lexicon: ""
   chunk_duration: 2.0   # streaming loop: VAD silence window only (no longer the inference window)
   step_duration: 0.7    # seconds of new audio between inference steps (lower = faster commits, more GPU)
   # Streaming (LocalAgreement-2) loop — active when the backend has word timestamps:
@@ -91,6 +94,7 @@ asr:
   parakeet:
     model: nvidia/parakeet-tdt-0.6b-v2   # public TDT model w/ word timestamps (the _ctc-0.6b repo is gated)
     device: cuda
+    boost_strength: 1.0          # how hard to favour the lexicon's phrases; 0 = off
     recovery_interval_sec: 8.0   # how often to retry reloading Parakeet after a failover
 
   whisper:
