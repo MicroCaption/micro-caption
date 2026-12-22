@@ -9,8 +9,8 @@ Builds a town's lexicon from public sources. The only input is the town's name.
               payroll tables, former officials and streets elsewhere are dropped
   5. refine   Claude merges duplicates and writes how each name is said aloud
 
-Every kept term records the pages it came from. `hear` then decides which terms
-the speech model actually needs help with.
+Every kept term records the pages it came from. `hear` then decides what the
+speech model should listen for; until it has run, the lexicon has no live effect.
 """
 
 import json
@@ -369,8 +369,7 @@ def build(town: str, state: str, out: str, cache: str, model: str) -> None:
         say = [s for s in dict.fromkeys(' '.join(s.split()) for s in t['say'])
                if _allowed(s, vocabulary, ordinary)]
         if say:
-            # Until `hear` has tested it, assume every form needs help.
-            result.append({**t, 'say': [{'text': s, 'boost': True} for s in say]})
+            result.append({**t, 'say': say})
     result.sort(key=lambda t: (-t['documents'], t['term']))
     save(out, {
         'town': town, 'state': state, 'built': str(date.today()), 'model': model,

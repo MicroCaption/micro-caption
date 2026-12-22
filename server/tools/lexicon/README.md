@@ -12,8 +12,9 @@ name of the town.
   A name is kept only if it is literally in a downloaded page or in OpenStreetMap,
   and each one records where it came from. Private residents, payroll tables and
   former officials are left out.
-- `hear`: synthetic voices say every name to the speech model. Names it already
-  gets right are not boosted.
+- `hear`: synthetic voices say every name to the speech model. Several ways of
+  favouring the names are tried, and the one that repairs most while breaking
+  least goes live. If none is a clear gain, nothing does.
 
 The result is `config/lexicons/<town>-<state>.json`. It stays on the machine and out
 of git, because it holds people's names. To use it, set `asr.lexicon`

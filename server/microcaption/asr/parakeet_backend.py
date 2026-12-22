@@ -28,7 +28,7 @@ class ParakeetBackend:
         self._time_stride: float = config.get('time_stride', 0.08)
         # Local names to favour while decoding (see lexicon.py).
         self._phrases: list[str] = list(config.get('phrases') or [])
-        self._boost: float = float(config.get('boost_strength', 1.0))
+        self._strength: float = float(config.get('strength', 0.0))
         self._model = None
 
     def load(self) -> None:
@@ -43,18 +43,18 @@ class ParakeetBackend:
             model_name=self._model_name, map_location=torch.device('cpu'))
         self._model = self._model.to(self._device)
         self._model.eval()
-        if self._phrases and self._boost > 0:
+        if self._phrases and self._strength > 0:
             import copy
             plain = copy.deepcopy(self._model.cfg.decoding)
             try:
-                self.boost(self._phrases)
+                self.boost(self._phrases, self._strength)
             except Exception as exc:
                 # Captions without local names beat no captions.
                 print(f'[Parakeet] ⚠ phrase boosting unavailable ({exc!r})')
                 self._model.change_decoding_strategy(plain, verbose=False)
         print(f'[Parakeet] Loaded {self._model_name} on {self._device}')
 
-    def boost(self, phrases: list[str]) -> None:
+    def boost(self, phrases: list[str], strength: float) -> None:
         """
         Favour these phrases during decoding (NeMo GPU phrase boosting).
 
@@ -72,9 +72,9 @@ class ParakeetBackend:
                 'context_score': 1.0,
                 'depth_scaling': 2.0,
             }
-            decoding.greedy.boosting_tree_alpha = self._boost
+            decoding.greedy.boosting_tree_alpha = strength
         self._model.change_decoding_strategy(decoding, verbose=False)
-        print(f'[Parakeet] Boosting {len(phrases)} phrases at {self._boost}')
+        print(f'[Parakeet] Boosting {len(phrases)} phrases at {strength}')
 
     def transcribe(self, samples: np.ndarray) -> str:
         if self._model is None:

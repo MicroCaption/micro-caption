@@ -94,7 +94,6 @@ asr:
   parakeet:
     model: nvidia/parakeet-tdt-0.6b-v2   # public TDT model w/ word timestamps (the _ctc-0.6b repo is gated)
     device: cuda
-    boost_strength: 1.0          # how hard to favour the lexicon's phrases; 0 = off
     recovery_interval_sec: 8.0   # how often to retry reloading Parakeet after a failover
 
   whisper:

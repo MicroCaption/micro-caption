@@ -29,9 +29,7 @@ def main() -> None:
     parser.add_argument('town', help='official spelling, e.g. Chelmsford')
     parser.add_argument('state', help='full name, e.g. Massachusetts')
     parser.add_argument('--recording', help='measure: audio or video file of a meeting')
-    parser.add_argument('--strength', type=float, help='boost strength to try')
-    parser.add_argument('--without', action='append', default=[], metavar='KIND',
-                        help='measure: leave out a kind of name, e.g. street')
+    parser.add_argument('--strength', type=float, help='measure: try another strength')
     parser.add_argument('--model', default=DEFAULT_MODEL)
     args = parser.parse_args()
 
@@ -43,8 +41,6 @@ def main() -> None:
     os.makedirs(cache, exist_ok=True)
     with open(os.path.join(_SERVER, 'config', 'settings.yaml')) as f:
         asr = yaml.safe_load(f)['asr']
-    if args.strength is not None:
-        asr['parakeet']['boost_strength'] = args.strength
 
     if args.step in ('make', 'build'):
         from tools.lexicon.build import build
@@ -61,11 +57,14 @@ def main() -> None:
             parser.error('measure needs --recording')
         from tools.lexicon.measure import measure
         _limit_gpu()
-        name = os.path.splitext(os.path.basename(args.recording))[0]
-        name = '-'.join([name, str(asr['parakeet']['boost_strength']),
-                         *(f'no-{kind}' for kind in args.without)])
+        # Recordings are often all called audio.wav, so keep the folder's name too.
+        path = os.path.abspath(args.recording)
+        name = os.path.basename(os.path.dirname(path)) + '-' + os.path.splitext(
+            os.path.basename(path))[0]
+        if args.strength is not None:
+            name += f'-{args.strength}'
         out = os.path.join(cache, f'measure-{name}.json')
-        measure(args.recording, lexicon, out, asr, args.model, args.without)
+        measure(path, lexicon, out, asr, args.model, args.strength)
         print(f'Details: {out}')
 
 

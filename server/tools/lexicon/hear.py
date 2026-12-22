@@ -1,25 +1,31 @@
 """
-Finds which lexicon phrases the speech model mishears, by saying them to it.
+Decides what the speech model should listen for, by saying every name to it.
 
-Every phrase is spoken in short sentences by several synthetic voices and
-transcribed without help. Phrases that always come out right need no boosting,
-and each one left out is one less chance to bend an ordinary word. The rest are
-transcribed again with boosting on to show what it repairs.
+Each phrase is spoken in short sentences by several synthetic voices and
+transcribed without help. Favouring a name can also pull similar names towards
+it, so several ways of helping are then tried on a sample that includes names
+the model already knows. The way that repairs most while breaking least wins,
+and is checked on every phrase. If none is a clear gain, nothing goes live.
 """
 
 import json
 import os
+import random
+import re
 import subprocess
 import wave
 
 import numpy as np
 
-from .build import _flat, save
+from .build import _flat, ordinary_words, save
 
 SENTENCES = ['We have an update tonight on {}, and then we will move on.',
              'Thank you. The next item is about {}.',
              'I had a question for {} about the schedule.']
 VOICES = [3, 60, 271]
+STRENGTHS = [0.3, 0.5, 0.75, 1.0]
+SAMPLE = 300          # phrases used to choose; the rest check the choice
+BREAKING_COSTS = 2    # breaking a correct clip counts as much as repairing two
 
 
 def _read(path: str) -> np.ndarray:
@@ -54,23 +60,47 @@ def _speak(phrases: list[str], folder: str) -> dict[str, list[str]]:
     return clips
 
 
-def _score(backend, clips: dict[str, list[str]]) -> dict[str, dict]:
-    """How many clips of each phrase were written correctly, and a wrong example."""
-    result = {}
-    for phrase, paths in clips.items():
-        right, wrong = 0, ''
-        for path in paths:
-            text = backend.transcribe(_read(path))
-            if _flat(phrase) in _flat(text):
-                right += 1
-            else:
-                wrong = wrong or text
-        result[phrase] = {'right': right, 'wrong': wrong}
-    return result
+def _transcribe(backend, clips: dict[str, list[str]]) -> dict[str, list[str]]:
+    return {phrase: [backend.transcribe(_read(path)) for path in paths]
+            for phrase, paths in clips.items()}
+
+
+def _right(phrase: str, text: str) -> bool:
+    return _flat(phrase) in _flat(text)
+
+
+def compare(before: dict, after: dict) -> dict:
+    """Clips repaired and broken, over the phrases in `after`."""
+    fixed = broken = 0
+    for phrase, texts in after.items():
+        for old, new in zip(before[phrase], texts):
+            was, now = _right(phrase, old), _right(phrase, new)
+            fixed += now and not was
+            broken += was and not now
+    return {'fixed': fixed, 'broken': broken, 'gain': fixed - BREAKING_COSTS * broken}
+
+
+def candidates(before: dict[str, list[str]], ordinary: set[str]) -> dict[str, list[str]]:
+    """
+    Three lists to try.
+
+    missed   every phrase the model got wrong at least once
+    all      every phrase, so that known names hold their ground too
+    words    only the unusual words inside the missed phrases ("Vinal", not
+             "Vinal Square"), so no common first word leads to a local name
+    """
+    missed = [p for p, texts in before.items() if not all(_right(p, t) for t in texts)]
+    words: dict[str, None] = {}
+    for phrase in missed:
+        for word in re.findall(r"[^\W\d_][\w'’-]+", phrase):
+            key = _flat(word).strip()
+            if key not in ordinary and not all(_right(word, t) for t in before[phrase]):
+                words[word] = None
+    return {'missed': missed, 'all': list(before), 'words': list(words)}
 
 
 def _phrases(lexicon: dict) -> list[str]:
-    return list(dict.fromkeys(s['text'] for t in lexicon['terms'] for s in t['say']))
+    return list(dict.fromkeys(s for t in lexicon['terms'] for s in t['say']))
 
 
 def speak(path: str, cache: str) -> None:
@@ -85,37 +115,50 @@ def hear(path: str, cache: str, parakeet: dict) -> None:
         lexicon = json.load(f)
     phrases = _phrases(lexicon)
     clips = _speak(phrases, os.path.join(cache, 'clips'))
-
     backend = ParakeetBackend(parakeet)
     backend.load()
+
     saved = os.path.join(cache, 'heard-plain.json')   # lets a stopped run carry on
-    before = {}
+    before: dict[str, list[str]] = {}
     if os.path.exists(saved):
         with open(saved, encoding='utf-8') as f:
             before = json.load(f)
-    before.update(_score(backend, {p: c for p, c in clips.items() if p not in before}))
+    before.update(_transcribe(backend, {p: c for p, c in clips.items() if p not in before}))
     with open(saved, 'w', encoding='utf-8') as f:
         json.dump(before, f)
-    missed = [p for p in phrases if before[p]['right'] < len(VOICES)]
-    backend.boost(missed)
-    after = _score(backend, clips)
+    before = {p: before[p] for p in phrases}
+
+    lists = candidates(before, ordinary_words())
+    sample = random.Random(608).sample(phrases, min(SAMPLE, len(phrases)))
+    trials = []
+    for name, chosen in lists.items():
+        for strength in STRENGTHS:
+            if not chosen:
+                continue
+            backend.boost(chosen, strength)
+            result = compare(before, _transcribe(backend, {p: clips[p] for p in sample}))
+            trials.append({'list': name, 'phrases': len(chosen), 'strength': strength, **result})
+            print(trials[-1])
+    best = max(trials, key=lambda t: t['gain'], default={'gain': 0})
+
+    summary: dict = {'phrases': len(phrases), 'sample': len(sample), 'trials': trials}
+    if best['gain'] > 0:
+        backend.boost(lists[best['list']], best['strength'])
+        after = _transcribe(backend, clips)
+        rest = {p: t for p, t in after.items() if p not in set(sample)}
+        summary.update({
+            'chosen': best, 'clips': len(phrases) * len(VOICES),
+            'right_before': sum(_right(p, t) for p in phrases for t in before[p]),
+            'right_after': sum(_right(p, t) for p in phrases for t in after[p]),
+            'everything': compare(before, after), 'outside_sample': compare(before, rest)})
+        with open(os.path.join(cache, 'heard-live.json'), 'w', encoding='utf-8') as f:
+            json.dump(after, f, indent=1, ensure_ascii=False)
     backend.unload()
 
-    for term in lexicon['terms']:
-        for form in term['say']:
-            text = form['text']
-            form['boost'] = text in missed
-            form['heard'] = f"{before[text]['right']}/{len(VOICES)}"
-            form['heard_boosted'] = f"{after[text]['right']}/{len(VOICES)}"
-    save(path, lexicon)
-
-    total = len(phrases) * len(VOICES)
-    summary = {
-        'phrases': len(phrases), 'boosted_phrases': len(missed), 'clips': total,
-        'right_before': sum(r['right'] for r in before.values()),
-        'right_after': sum(r['right'] for r in after.values()),
-        'made_worse': [p for p in phrases if after[p]['right'] < before[p]['right']],
-        'examples': [[p, before[p]['wrong'], after[p]['wrong']] for p in missed]}
+    live = {'phrases': [], 'strength': 0.0}
+    if summary.get('outside_sample', {'gain': 0})['gain'] > 0:
+        live = {'phrases': lists[best['list']], 'strength': best['strength']}
+    save(path, {**lexicon, 'live': live})
     with open(os.path.join(cache, 'hear.json'), 'w', encoding='utf-8') as f:
         json.dump(summary, f, indent=1, ensure_ascii=False)
-    print(json.dumps({k: v for k, v in summary.items() if k != 'examples'}, indent=1))
+    print(json.dumps({**summary, 'live_phrases': len(live['phrases'])}, indent=1))

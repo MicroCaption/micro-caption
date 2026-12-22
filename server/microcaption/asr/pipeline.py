@@ -7,7 +7,7 @@ from typing import Callable, List, Optional, Tuple
 
 import numpy as np
 
-from .lexicon import phrases_from_config
+from .lexicon import live_from_config
 from .vad import EnergyVAD
 from ..io.base import AudioChunk
 from ..monitor.latency import LatencyMonitor
@@ -139,7 +139,7 @@ class SharedASRBackend:
         self._preload_fallback = bool(config.get('preload_fallback', True))
         self._recovery_interval = float(
             config.get('parakeet', {}).get('recovery_interval_sec', 8.0))
-        self._phrases = phrases_from_config(config)
+        self._live_lexicon = live_from_config(config)
         self._parakeet = None
         self._whisper = None
         self._active = None
@@ -172,7 +172,7 @@ class SharedASRBackend:
 
     def _load_parakeet(self):
         from .parakeet_backend import ParakeetBackend
-        b = ParakeetBackend({**self._config.get('parakeet', {}), 'phrases': self._phrases})
+        b = ParakeetBackend({**self._config.get('parakeet', {}), **self._live_lexicon})
         b.load()
         return b
 

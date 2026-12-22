@@ -4,8 +4,9 @@ import tempfile
 import unittest
 from datetime import date
 
-from microcaption.asr.lexicon import phrases_from_config
+from microcaption.asr.lexicon import live_from_config
 from tools.lexicon.build import _allowed, verify
+from tools.lexicon.hear import candidates, compare
 from tools.lexicon.measure import differences
 
 
@@ -15,18 +16,32 @@ class TestLoading(unittest.TestCase):
             path = os.path.join(d, 'town.json')
             with open(path, 'w') as f:
                 f.write(content)
-            return phrases_from_config({'lexicon': path})
+            return live_from_config({'lexicon': path})
 
-    def test_only_boosted_forms_once_each(self):
-        say = [{'text': 'Byam School', 'boost': True}, {'text': 'North Road', 'boost': False}]
-        self.assertEqual(self._load(json.dumps({'terms': [{'say': say}, {'say': say}]})),
-                         ['Byam School'])
+    def test_live_part_only(self):
+        live = {'phrases': ['Byam'], 'strength': 0.5}
+        self.assertEqual(self._load(json.dumps({'terms': [], 'live': live})), live)
 
-    def test_unset_missing_or_broken_file_never_raises(self):
-        self.assertEqual(phrases_from_config({}), [])
-        self.assertEqual(phrases_from_config({'lexicon': '/no/such/file'}), [])
-        for bad in ('{', '[]', '{"terms": [{"say": ["x"]}]}'):
-            self.assertEqual(self._load(bad), [])
+    def test_unset_missing_untested_or_broken_file_never_raises(self):
+        self.assertEqual(live_from_config({}), {})
+        self.assertEqual(live_from_config({'lexicon': '/no/such/file'}), {})
+        for bad in ('{', '[]', '{"terms": []}', '{"live": {"phrases": 3, "strength": 1}}'):
+            self.assertEqual(self._load(bad), {})
+
+
+class TestHearing(unittest.TestCase):
+    before = {'Vinal Square': ['the vinnel square', 'Vinal Square'],
+              'Select Board': ['Select Board', 'the select board']}
+
+    def test_repairs_and_breaks(self):
+        after = {'Vinal Square': ['Vinal Square', 'Vinal Square'],
+                 'Select Board': ['Select Bored', 'select board']}
+        self.assertEqual(compare(self.before, after), {'fixed': 1, 'broken': 1, 'gain': -1})
+
+    def test_word_list_has_only_the_unusual_missed_words(self):
+        lists = candidates(self.before, {'square', 'select', 'board'})
+        self.assertEqual(lists['missed'], ['Vinal Square'])
+        self.assertEqual(lists['words'], ['Vinal'])
 
 
 class TestVerify(unittest.TestCase):

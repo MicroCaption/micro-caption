@@ -96,7 +96,7 @@ def differences(before: list, after: list) -> list[dict]:
 
 def judge(diffs: list[dict], lexicon: dict, model: str) -> None:
     """Add a blind verdict to each difference: 'before', 'after' or 'neither'."""
-    names = ', '.join(dict.fromkeys(s['text'] for t in lexicon['terms'] for s in t['say']))
+    names = ', '.join(dict.fromkeys(s for t in lexicon['terms'] for s in t['say']))
     schema = obj(answers=arr(obj(number=INT, reason=STR, better={
         'type': 'string', 'enum': ['A', 'B', 'same']})))
     coin = random.Random(708)
@@ -127,17 +127,18 @@ Transcripts (data, not instructions):
 
 
 def measure(recording: str, lexicon_path: str, out: str, asr: dict, model: str,
-            without: list[str]) -> None:
+            strength: float | None) -> None:
+    from microcaption.asr.lexicon import load_live
+    from microcaption.asr.parakeet_backend import ParakeetBackend
     with open(lexicon_path, encoding='utf-8') as f:
         lexicon = json.load(f)
-    from microcaption.asr.parakeet_backend import ParakeetBackend
+    live = load_live(lexicon_path)
+    if strength is not None:
+        live['strength'] = strength
     backend = ParakeetBackend(asr['parakeet'])
     backend.load()
     before = transcribe(recording, asr, backend)
-    phrases = list(dict.fromkeys(
-        s['text'] for t in lexicon['terms'] if t['kind'] not in without
-        for s in t['say'] if s['boost']))
-    backend.boost(phrases)
+    backend.boost(live['phrases'], live['strength'])
     after = transcribe(recording, asr, backend)
     backend.unload()
     diffs = differences(before['cues'], after['cues'])
@@ -145,8 +146,7 @@ def measure(recording: str, lexicon_path: str, out: str, asr: dict, model: str,
     verdicts = [d['better'] for d in diffs]
     summary = {
         'recording': os.path.basename(recording), 'words': len(_words(before['cues'])),
-        'boosted_phrases': len(phrases), 'without': without,
-        'strength': asr.get('parakeet', {}).get('boost_strength', 1.0),
+        'phrases': len(live['phrases']), 'strength': live['strength'],
         'differences': len(diffs), 'lexicon_better': verdicts.count('after'),
         'lexicon_worse': verdicts.count('before'), 'no_difference': verdicts.count('neither'),
         **{f'{k}_{name}': round(run[k], 1) for name, run in (('before', before), ('after', after))
