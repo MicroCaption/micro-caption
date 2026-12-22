@@ -6,7 +6,7 @@ from datetime import date
 
 from microcaption.asr.lexicon import live_from_config
 from tools.lexicon.build import _allowed, _plain, verify
-from tools.lexicon.hear import candidates, compare
+from tools.lexicon.hear import compare
 from tools.lexicon.measure import differences
 
 
@@ -42,11 +42,6 @@ class TestHearing(unittest.TestCase):
                                   'Thank you. The next item is about Select Bored.']}
         self.assertEqual(compare(self.before, after),
                          {'fixed': 1, 'name_lost': 1, 'sentence_cut': 1, 'gain': -9})
-
-    def test_word_list_has_only_the_unusual_missed_words(self):
-        lists = candidates(self.before, {'square', 'select', 'board'})
-        self.assertEqual(lists['missed'], ['Vinal Square'])
-        self.assertEqual(lists['words'], ['Vinal'])
 
 
 class TestVerify(unittest.TestCase):
