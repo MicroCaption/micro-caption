@@ -544,9 +544,9 @@ class EgressPipeline:
         if self._frame_height:
             overlay.set_property(
                 'ypad', int(self._frame_height * style['margin_percent'] / 100))
-        # 32 characters fill the safe width at about size 23.
+        # 32 characters fill the safe width at about size 20.
         self.burnin.set_max_chars(
-            min(self._max_chars, 32 * 23 // style['size']))
+            min(self._max_chars, 32 * 20 // style['size']))
 
     def _arm_delay(self, _pad, info, seg: dict) -> Gst.PadProbeReturn:
         """On the first buffer of either stream, fix the hold-back for both.
