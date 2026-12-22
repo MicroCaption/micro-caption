@@ -12,7 +12,7 @@ sys.path.insert(0, _SERVER)
 
 from tools.lexicon.ai import DEFAULT_MODEL  # noqa: E402
 
-_GPU_GIB = 4.5   # enough for Parakeet; leaves room for a live MicroCap beside it
+_GPU_GIB = 3.5   # enough for Parakeet; leaves room for a live MicroCap beside it
 _STATES = {'massachusetts': 'ma', 'new hampshire': 'nh'}
 
 
