@@ -48,6 +48,11 @@ class TestVerify(unittest.TestCase):
         self.assertEqual(self._names(terms, streets=['maple road']), [('Maple Road', 1)])
         self.assertEqual(self._names(terms), [])
 
+    def test_a_business_needs_two_documents(self):
+        docs = {'u1': 'Panera Bread and Joe Plumbing', 'u2': 'Panera Bread'}
+        terms = [('Panera Bread', 'business'), ('Joe Plumbing', 'business')]
+        self.assertEqual(self._names(terms, docs), [('Panera Bread', 2)])
+
     def test_payroll_and_former_people_are_dropped(self):
         year = date.today().year
         docs = {'pay': f'Report {year}\nPat Doe  Clerk  $51,200.00',
