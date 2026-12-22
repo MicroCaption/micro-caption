@@ -81,5 +81,6 @@ Google OAuth2 is disabled by default (`auth.enabled: false`). When disabled, all
 
 - `run.sh` sets `LD_LIBRARY_PATH` to `server/vendor/cudnn/lib` (real cuDNN 9.19 for Parakeet/torch — see ASR Environment below) then `/usr/local/lib/ollama/cuda_v12` (libcublas needed by ctranslate2/faster-whisper)
 - `asr.primary` is `parakeet` (`nvidia/parakeet-tdt-0.6b-v2`, in-process via NeMo); Whisper (`faster-whisper`) is the hot-standby fallback. Both run in the same process and share the GPU.
+- Local names: `asr.lexicon` (or `MC_ASR_LEXICON`) points at a town lexicon built by `server/tools/lexicon.sh`; `microcaption/asr/names.py` corrects names in finished words, on the CPU. See `server/tools/lexicon/README.md`. Generated lexicons hold people's names, so never commit them.
 - yt-dlp format selector: `-f bestaudio/best` (falls back to HLS when audio-only requires a JS runtime; Node.js must be installed for YouTube audio-only formats)
 - Whisper hallucinations suppressed via `condition_on_previous_text=False` + `no_speech_prob` gate + blocklist in `server/microcaption/asr/whisper_backend.py`

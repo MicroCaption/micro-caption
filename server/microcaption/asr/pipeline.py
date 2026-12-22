@@ -7,6 +7,7 @@ from typing import Callable, List, Optional, Tuple
 
 import numpy as np
 
+from .names import fixer_from_config
 from .vad import EnergyVAD
 from ..io.base import AudioChunk
 from ..monitor.latency import LatencyMonitor
@@ -309,6 +310,7 @@ class ASRPipeline:
         # incoming audio and not released for display until they age out of it.
         self._review_delay: float = config.get('review_delay', 2.5)
         self._last_word: str = ''   # for cross-fragment de-duplication
+        self._names = fixer_from_config(config)   # local names; None without a lexicon
 
         self._vad = EnergyVAD(
             rms_threshold=config.get('vad_rms_threshold', 1e-4),
@@ -409,6 +411,37 @@ class ASRPipeline:
         if self._caption_cb:
             self._caption_cb(result)
 
+    def _with_names(self, ready: List[Word], tail: List[Word],
+                    hold: bool) -> Tuple[List[Word], List[Word]]:
+        """
+        Correct local names in words that are about to be shown.
+
+        Returns (words to show, words to keep back). A name that runs on into
+        `tail`, the words not yet final, is kept back whole if `hold` is set.
+        The agreement loop never sees a correction, so names can't change how
+        the rest is heard.
+        """
+        if self._names is None or not ready:
+            return ready, []
+        shown: List[Word] = []
+        done = 0
+        try:
+            swaps = self._names.swaps(ready + tail)
+        except Exception as exc:
+            print(f'[Names] ⚠ switched off ({exc!r})')
+            self._names = None
+            return ready, []
+        for lo, hi, words in swaps:
+            if lo >= len(ready):
+                break
+            if hi > len(ready):
+                if hold:
+                    return shown + ready[done:lo], ready[lo:]
+                break
+            shown += ready[done:lo] + words
+            done = hi
+        return shown + ready[done:], []
+
     def _loop_streaming(self) -> None:
         """
         Growing-buffer LocalAgreement-2 loop with a look-ahead review window.
@@ -428,6 +461,7 @@ class ASRPipeline:
         pending = 0             # new samples since the last inference
         had_speech = False      # speech seen since the last utterance flush
         hyp = HypothesisBuffer()
+        kept: List[Word] = []   # final words waiting for the rest of a name
 
         while self._running:
             try:
@@ -474,8 +508,11 @@ class ASRPipeline:
             if utterance_end or overflow:
                 committed = committed + hyp.flush_final()
 
-            if committed:
-                self._emit(committed)
+            # Waiting for the end of a name may cost one step, never more.
+            hold = not (kept or utterance_end or overflow)
+            shown, kept = self._with_names(kept + committed, hyp.buffer, hold)
+            if shown:
+                self._emit(shown)
 
             if utterance_end:
                 # Utterance finished — reset and drop the committed/silent audio.
