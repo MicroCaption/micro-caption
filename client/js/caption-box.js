@@ -134,7 +134,7 @@ class CaptionEditor{
     this.el.querySelector('.cap-size').textContent=st.size;
     this.el.classList.toggle('draft',!!this.draft);
     this.note.textContent=this.draft?this.error||'Not on air yet'
-      :'Drag the box to move it, or a corner to resize it.';
+      :'Drag the box to move it, or a corner to resize it. Apply also saves it for next time.';
   }
 }
 

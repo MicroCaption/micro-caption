@@ -60,9 +60,12 @@ io:
     height: 1080             #   720x486 whenever SDI drops, and a receiver may not
                              #   survive the picture changing size mid-stream.
     srt_latency_ms: 500      # raise on a lossy network
-    font: DejaVu Sans Bold 18   # size is relative to a 640-wide picture
-    box: 10,75,80,17         # where captions go: left, top, width, height, in %
-                             #   of the picture. Rows and line length follow it.
+    # Starting size and place of captions. Applying a new one on the dashboard
+    # saves it to config/caption_style.json, which then wins over these.
+    font: DejaVu Sans Bold
+    size: 10                 # relative to a 640-wide picture
+    box: 12.11,1.68,75.16,10.62  # left, top, width, height, in % of the picture.
+                             #   Rows and line length follow it.
     hold_sec: 4.0            # clear the screen after this much silence
 
 # ── ASR engine ───────────────────────────────────────────────────────────────

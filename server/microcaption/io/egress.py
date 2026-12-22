@@ -232,12 +232,10 @@ class EgressPipeline:
         self.injector = injector
         self.burnin = burnin
         self._overlay_text = ''
-        family, _, size = self._cfg.get(
-            'font', 'DejaVu Sans Bold 18').rpartition(' ')
-        self._font_family = family
+        self._font_family = self._cfg.get('font', 'DejaVu Sans Bold')
         box = self._cfg.get('box', '10,75,80,17')
         self._style = self._fit_style(
-            int(size), *(float(v) for v in str(box).split(',')))
+            int(self._cfg.get('size', 18)), *(float(v) for v in str(box).split(',')))
         self._frame_size = (0, 0)
         self._last_frame: Optional[Gst.Sample] = None
         self._preview_lock = threading.Lock()

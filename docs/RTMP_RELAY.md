@@ -105,7 +105,9 @@ before that. Or, with the box in % of the picture (left, top, width, height):
 curl localhost:8765/api/session/<id>/caption-style -d size=22 -d x=10 -d y=60 -d w=80 -d h=20
 ```
 
-The starting box is `io.burn_in.box` in `settings.yaml`, or `MC_CAPTION_BOX=10,60,80,20`.
+The size and box you apply are remembered for the next session, in
+`server/config/caption_style.json`. Delete that file to go back to
+`io.burn_in` in `settings.yaml`.
 
 A/V is held back `caption_delay_ms` (default 6.5 s) so words appear as they are
 spoken. If words show late, raise it. The TelVue adds its own delay on top.

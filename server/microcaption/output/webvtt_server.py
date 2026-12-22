@@ -181,6 +181,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     start_callback: Optional[Callable[..., str]] = None
     stop_callback: Optional[Callable[[str], None]] = None
+    style_callback: Optional[Callable[[Dict], None]] = None
     metrics_provider: Optional[Callable[[], Dict]] = None
     gpu_provider: Optional[Callable[[], Dict]] = None
     config_snapshot: Dict = {}
@@ -417,6 +418,13 @@ class _Handler(BaseHTTPRequestHandler):
         except (ValueError, OverflowError) as exc:
             self._send_json({'error': str(exc)}, 400)
             return
+        if _Handler.style_callback:
+            try:
+                _Handler.style_callback(style)
+            except OSError as exc:
+                self._send_json({'error': 'on air now, but not saved for next '
+                                          f'time ({exc.strerror})'}, 500)
+                return
         self._send_json(style)
 
     def _send_preview(self, session_id: str) -> None:
@@ -826,6 +834,7 @@ class WebVTTServer:
 
     start_callback(url) → session_id   called on POST /api/start
     stop_callback(session_id)          called on POST /api/stop/<id>
+    style_callback(style)             called when a caption style is applied
     on_caption(text, start, end, session_id)  push a caption cue to one session
     register_session(session)          add a Session to the routing table
     unregister_session(session_id)     remove a Session from the routing table
@@ -835,6 +844,7 @@ class WebVTTServer:
                  auth_cfg: Optional[Dict] = None,
                  start_callback: Optional[Callable[..., str]] = None,
                  stop_callback: Optional[Callable[[str], None]] = None,
+                 style_callback: Optional[Callable[[Dict], None]] = None,
                  metrics_provider: Optional[Callable[[], Dict]] = None,
                  gpu_provider: Optional[Callable[[], Dict]] = None,
                  config_snapshot: Optional[Dict] = None) -> None:
@@ -855,6 +865,7 @@ class WebVTTServer:
         _Handler._code_lock = threading.Lock()
         _Handler.start_callback = start_callback
         _Handler.stop_callback = stop_callback
+        _Handler.style_callback = style_callback
         _Handler.metrics_provider = metrics_provider
         _Handler.gpu_provider = gpu_provider
         _Handler.config_snapshot = config_snapshot or {}
