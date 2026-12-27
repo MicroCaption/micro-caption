@@ -72,6 +72,9 @@ io:
 asr:
   primary: parakeet   # parakeet | whisper  (parakeet primary, whisper hot-standby fallback)
   preload_fallback: true   # load Whisper at startup too, so Parakeet→Whisper failover is instant
+  # Local names to listen for, one file per town, built by tools/lexicon.
+  # Example: config/lexicons/chelmsford-ma.json   Empty = none.
+  lexicon: ""
   gpu_memory_limit_gib: 0  # cap on torch's GPU memory (Parakeet + sound tagger); 0 = no cap.
                            #   Whisper (~2.4 GiB at float16) and ~0.5 GiB of CUDA overhead come
                            #   on top. For an 8 GB card start at 4.5.
