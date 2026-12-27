@@ -236,7 +236,8 @@ def main() -> None:
             # SEI. Push the cleaned, unwrapped text — the encoder word-wraps and
             # rolls it up itself.
             if sess.injector is not None:
-                sess.injector.push_text(norm.raw)
+                sess.injector.push_text(
+                    norm.raw, result.start_time, result.end_time)
             if sess.burnin is not None:
                 sess.burnin.push(norm.raw, result.start_time, result.end_time)
             if webvtt_server:
@@ -390,6 +391,12 @@ def main() -> None:
                         adapter = EgressPipeline(url, dest, eg_cfg,
                                                  burnin=sess.burnin)
                     else:
+                        if DeckLinkAdapter.handles(url):
+                            # The card changes picture size when SDI drops.
+                            burn_cfg = cfg.get('io', {}).get('burn_in', {})
+                            for key in ('width', 'height'):
+                                if key in burn_cfg:
+                                    eg_cfg.setdefault(key, burn_cfg[key])
                         injector = CaptionInjector(
                             cfg.get('caption', {}).get('packetizer', {}))
                         sess.injector = injector

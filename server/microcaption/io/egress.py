@@ -15,14 +15,16 @@ Recipe notes (proven in server/scratch/egress_spike.py):
   • One CEA-608 byte-pair per video frame, PTS-aligned via a video pad probe so
     captions never drift from the picture.
 """
+import bisect
 import collections
+import itertools
 import math
 import queue as _queue
 import threading
 import time
 import urllib.parse
 from fractions import Fraction
-from typing import Optional
+from typing import List, Optional, Tuple
 
 import numpy as np
 
@@ -74,6 +76,10 @@ class CaptionInjector:
         self._pusher: Optional[threading.Thread] = None
         self._running = False
         self._drops = 0
+        # Words not yet spoken at the picture's current place in the source:
+        # (source time, order, word).
+        self._pending: List[Tuple[float, int, str]] = []
+        self._seq = itertools.count()
         # Running-times of actual video frames, fed by the egress video probe.
         # The pusher emits exactly one caption pair per frame, stamped with the
         # frame's own timestamp — CEA-608 is a frame-locked stream, so this 1:1
@@ -113,24 +119,45 @@ class CaptionInjector:
         return capsf
 
     # ── producer side (ASR thread) ────────────────────────────────────────────
-    def push_text(self, text: str) -> None:
-        """Append committed ASR text to the roll-up caption stream."""
-        if not text or not text.strip():
+    def push_text(self, text: str, start: Optional[float] = None,
+                  end: Optional[float] = None) -> None:
+        """Append committed ASR text to the roll-up caption stream.
+
+        With *start* and *end* (seconds on the source timeline), each word waits
+        for the picture it was spoken over; words already past go out at once.
+        """
+        words = (text or '').split()
+        if not words:
             return
-        pairs = self._encoder.add(text)
         with self._lock:
-            if len(self._queue) + len(pairs) > self._MAX_QUEUE:
-                # Flood: the pacer (≤ one pair/frame) can't keep up. Dropping
-                # mid-sequence would desync the stateful 608 stream forever, so
-                # instead clear, erase the screen, and let the encoder re-init
-                # cleanly on the next push.
-                self._queue.clear()
-                self._queue.extend([EDM, EDM])
-                self._encoder.reset()
-                self._drops += 1
-                print(f'[Caption] queue flood — reset (#{self._drops})')
+            if start is None:
+                self._enqueue(text)
                 return
-            self._queue.extend(pairs)
+            step = max(0.0, (end or start) - start) / len(words)
+            for i, word in enumerate(words):
+                bisect.insort(self._pending,
+                              (start + i * step, next(self._seq), word))
+
+    def _release_due(self, source_time: Optional[float]) -> None:
+        while self._pending and (source_time is None
+                                 or self._pending[0][0] <= source_time):
+            self._enqueue(self._pending.pop(0)[2])
+
+    def _enqueue(self, text: str) -> None:
+        """Encode *text* onto the byte-pair queue. Caller holds the lock."""
+        pairs = self._encoder.add(text)
+        if len(self._queue) + len(pairs) > self._MAX_QUEUE:
+            # Flood: the pacer (≤ one pair/frame) can't keep up. Dropping
+            # mid-sequence would desync the stateful 608 stream forever, so
+            # instead clear, erase the screen, and let the encoder re-init
+            # cleanly on the next push.
+            self._queue.clear()
+            self._queue.extend([EDM, EDM])
+            self._encoder.reset()
+            self._drops += 1
+            print(f'[Caption] queue flood — reset (#{self._drops})')
+            return
+        self._queue.extend(pairs)
 
     def push_lines(self, lines) -> None:
         """Compat shim: join display rows and append as text."""
@@ -151,25 +178,29 @@ class CaptionInjector:
                                         name='cc-pusher')
         self._pusher.start()
 
-    def on_video_frame(self, running_time: int) -> None:
-        """Called from the egress video pad probe, once per output frame."""
+    def on_video_frame(self, running_time: int,
+                       source_time: Optional[float] = None) -> None:
+        """Called from the egress video pad probe, once per output frame.
+        *source_time* is the frame's own place in the source, in seconds."""
         if self._running:
-            self._ticks.put(running_time)
+            self._ticks.put((running_time, source_time))
 
     def _run(self) -> None:
         while self._running:
             try:
-                rt = self._ticks.get(timeout=0.3)
+                tick = self._ticks.get(timeout=0.3)
             except _queue.Empty:
                 continue
-            self.emit_for_frame(rt)
+            self.emit_for_frame(*tick)
 
-    def emit_for_frame(self, pts=None) -> None:
+    def emit_for_frame(self, pts=None,
+                       source_time: Optional[float] = None) -> None:
         """Push exactly one 608 byte-pair (or a null pair) stamped with the
         given video-frame running time."""
         if self.appsrc is None:
             return
         with self._lock:
+            self._release_due(source_time)
             pair = self._queue.popleft() if self._queue else FRAME_NULL
         buf = Gst.Buffer.new_allocate(None, 2, None)
         buf.fill(0, bytes(pair))
@@ -205,8 +236,8 @@ class EgressPipeline:
     *source_uri* may be ``sdi://N`` to capture a DeckLink sub-device directly.
 
     With *burnin* set, captions are drawn into the picture (open captions)
-    instead of embedded, and A/V is held back ``caption_delay_ms`` so each word
-    appears as it is spoken.
+    instead of embedded. Either way A/V is held back ``caption_delay_ms`` so
+    each word appears as it is spoken.
     """
 
     def __init__(self, source_uri: str, dest: str, config: dict,
@@ -242,6 +273,7 @@ class EgressPipeline:
         self._preview = (None, b'')   # (frame it was made from, JPEG)
         self._delay_lock = threading.Lock()
         self._delay_armed = False
+        self._delay_offset = 0   # ns added to source times by the hold-back
 
         self._pipeline: Optional[Gst.Pipeline] = None
         self._loop: Optional[GLib.MainLoop] = None
@@ -334,11 +366,11 @@ class EgressPipeline:
 
     def _finish_build(self, p: Gst.Pipeline, src: Optional[Gst.Element],
                       burn: bool) -> Gst.Pipeline:
+        hold = burn or self._delay_ms > 0
         # ── video chain: queue → normalize → cccombiner → x264 → parse → mux ──
         # Plain decoupling queue — do NOT use min-threshold-time to delay: on a
         # live stream it gates output whenever the buffer dips below the
-        # threshold, producing chunky/stuttering A/V. (Captions therefore lag
-        # by ~ASR latency, which is acceptable for live captioning.)
+        # threshold, producing chunky/stuttering A/V. _link_hold does it.
         vqueue = self._mk('queue', 'vqueue', max_size_buffers=0,
                           max_size_bytes=0, max_size_time=2 * Gst.SECOND)
         # Normalize arbitrary decoded video (any pixel format / framerate the
@@ -377,7 +409,7 @@ class EgressPipeline:
         # egress audio branch (delayed to match the held-back video)
         aqueue = self._mk('queue', 'aqueue', max_size_buffers=0,
                           max_size_bytes=0,
-                          max_size_time=self._q_time() if burn
+                          max_size_time=self._q_time() if hold
                           else 2 * Gst.SECOND)
         aconv = Gst.ElementFactory.make('audioconvert', 'aconv')
         ares = Gst.ElementFactory.make('audioresample', 'ares')
@@ -418,8 +450,8 @@ class EgressPipeline:
 
         # static links (everything except the dynamic uridecodebin pads)
         vqueue.link(vconv)
-        if burn:
-            # SDI is usually interlaced; text drawn on fields would comb.
+        if burn or self._is_sdi:
+            # SDI is usually interlaced, and re-encoding fields would comb.
             deint = self._mk('deinterlace', 'deint', fields=1)   # 1 = top
             p.add(deint)
             vconv.link(deint)
@@ -428,10 +460,11 @@ class EgressPipeline:
             vconv.link(vrate)
         vrate.link(vscale)
         vscale.link(vcaps)
+        frames = self._link_hold(p, vcaps) if hold else vcaps
         if burn:
-            self._link_burnin_branch(p, vcaps, cccombiner)
+            self._link_burnin(p, frames, cccombiner)
         else:
-            vcaps.link(cccombiner)
+            frames.link(cccombiner)
         cccombiner.link(x264)
         x264.link(h264parse)
         h264parse.link(mux)
@@ -440,7 +473,7 @@ class EgressPipeline:
         aqueue.link(aconv)
         aconv.link(ares)
         ares.link(acaps)
-        if burn:
+        if hold:
             adelay = self._mk('clocksync', 'adelay')
             p.add(adelay)
             acaps.link(adelay)
@@ -459,19 +492,21 @@ class EgressPipeline:
         mux.link(sink)
 
         # caption branch — the injector's pusher emits one pair per video frame,
-        # driven by a probe on the (post-videorate, 30 fps) video just before
+        # driven by a probe on the (post-videorate, held-back) video just before
         # cccombiner so captions stay frame-locked to the picture.
         if self.injector is not None:
             tail = self.injector.build_branch(p, self._fps)
             tail.get_static_pad('src').link(
                 cccombiner.get_request_pad('caption'))
-            vcaps.get_static_pad('src').add_probe(
-                Gst.PadProbeType.BUFFER | Gst.PadProbeType.EVENT_DOWNSTREAM,
-                self._on_video_frame)
+            if not hold:
+                vcaps.get_static_pad('src').add_probe(
+                    Gst.PadProbeType.EVENT_DOWNSTREAM, self._on_source_segment)
+            frames.get_static_pad('src').add_probe(
+                Gst.PadProbeType.BUFFER, self._on_video_frame)
 
         self._cccombiner = cccombiner
         self._mux = mux
-        if burn:
+        if hold:
             for name in ('vqueue', 'atee'):
                 p.get_by_name(name).get_static_pad('sink').add_probe(
                     Gst.PadProbeType.BUFFER | Gst.PadProbeType.EVENT_DOWNSTREAM,
@@ -482,30 +517,36 @@ class EgressPipeline:
             self._add_sdi_source(p, vqueue, atee)
         return p
 
-    # ── burnt-in captions ─────────────────────────────────────────────────────
-    def _link_burnin_branch(self, p: Gst.Pipeline, head: Gst.Element,
-                            tail: Gst.Element) -> None:
-        """head → delay queue → clocksync → textoverlay → tail."""
+    # ── hold-back ─────────────────────────────────────────────────────────────
+    def _link_hold(self, p: Gst.Pipeline, head: Gst.Element) -> Gst.Element:
+        """head → delay queue → clocksync. Returns the clocksync."""
         hold = self._mk('queue', 'vhold', max_size_buffers=0,
                         max_size_bytes=0, max_size_time=self._q_time())
         vdelay = self._mk('clocksync', 'vdelay')
+        p.add(hold)
+        p.add(vdelay)
+        head.link(hold)
+        hold.link(vdelay)
+        # The source's own timeline, before the hold-back re-stamps it.
+        vdelay.get_static_pad('sink').add_probe(
+            Gst.PadProbeType.EVENT_DOWNSTREAM, self._on_source_segment)
+        return vdelay
+
+    # ── burnt-in captions ─────────────────────────────────────────────────────
+    def _link_burnin(self, p: Gst.Pipeline, head: Gst.Element,
+                     tail: Gst.Element) -> None:
+        """head → textoverlay → tail."""
         overlay = self._mk(
             'textoverlay', 'burnin',
             halignment='left', valignment='bottom', line_alignment='left',
             wrap_mode='none', shaded_background=True, shading_value=170,
             draw_shadow=False)
-        for el in (hold, vdelay, overlay):
-            p.add(el)
+        p.add(overlay)
         self._apply_style(overlay)
-        head.link(hold)
-        hold.link(vdelay)
-        vdelay.link(overlay)
+        head.link(overlay)
         overlay.link(tail)
-        # The source's own timeline, before the hold-back re-stamps it.
-        vdelay.get_static_pad('sink').add_probe(
-            Gst.PadProbeType.EVENT_DOWNSTREAM, self._on_burnin_segment)
         # Runs on the video streaming thread, so text changes on exact frames.
-        vdelay.get_static_pad('src').add_probe(
+        head.get_static_pad('src').add_probe(
             Gst.PadProbeType.BUFFER | Gst.PadProbeType.EVENT_DOWNSTREAM,
             self._on_burnin_frame, overlay)
         overlay.get_static_pad('src').add_probe(
@@ -617,10 +658,11 @@ class EgressPipeline:
                     el.set_property('ts-offset', offset)
                     # Re-stamp too, so the muxer and sink see on-time buffers.
                     el.get_static_pad('src').set_offset(offset)
+                self._delay_offset = offset
                 self._delay_armed = True
         return Gst.PadProbeReturn.REMOVE
 
-    def _on_burnin_segment(self, _pad, info) -> Gst.PadProbeReturn:
+    def _on_source_segment(self, _pad, info) -> Gst.PadProbeReturn:
         ev = info.get_event()
         if ev is not None and ev.type == Gst.EventType.SEGMENT:
             self._vsegment = ev.parse_segment()
@@ -736,21 +778,17 @@ class EgressPipeline:
         return False
 
     def _on_video_frame(self, _pad, info) -> Gst.PadProbeReturn:
-        # Track the segment so PTS → running time is correct (a live source's
-        # PTS is not 0-based), then tick the caption pusher once per frame.
-        if info.type & Gst.PadProbeType.EVENT_DOWNSTREAM:
-            ev = info.get_event()
-            if ev is not None and ev.type == Gst.EventType.SEGMENT:
-                self._vsegment = ev.parse_segment()
-            return Gst.PadProbeReturn.OK
-        buf = info.get_buffer()
-        if buf is not None and self.injector is not None:
-            pts = buf.pts
-            if self._vsegment is not None and pts != Gst.CLOCK_TIME_NONE:
-                rt = self._vsegment.to_running_time(Gst.Format.TIME, pts)
-            else:
-                rt = pts
+        # Buffers still carry source times here, so running time downstream is
+        # that plus the hold-back.
+        pts = info.get_buffer().pts
+        rt = pts
+        if self._vsegment is not None and pts != Gst.CLOCK_TIME_NONE:
+            rt = self._vsegment.to_running_time(Gst.Format.TIME, pts)
+        if rt == Gst.CLOCK_TIME_NONE:
             self.injector.on_video_frame(rt)
+        else:
+            self.injector.on_video_frame(rt + self._delay_offset,
+                                         rt / Gst.SECOND)
         return Gst.PadProbeReturn.OK
 
     def _on_asr_sample(self, appsink) -> Gst.FlowReturn:
@@ -763,14 +801,11 @@ class EgressPipeline:
             return Gst.FlowReturn.ERROR
         try:
             samples = np.frombuffer(mi.data, dtype=np.float32).copy()
-            ts = time.time() - self._start_time
-            if self.burnin is not None:
-                # Chunk end on the source timeline; ASR counts back from it.
-                rt = sample.get_segment().to_running_time(
-                    Gst.Format.TIME, buf.pts)
-                if rt == Gst.CLOCK_TIME_NONE:
-                    return Gst.FlowReturn.OK
-                ts = rt / Gst.SECOND + len(samples) / _ASR_SAMPLE_RATE
+            # Chunk end on the source timeline; ASR counts back from it.
+            rt = sample.get_segment().to_running_time(Gst.Format.TIME, buf.pts)
+            if rt == Gst.CLOCK_TIME_NONE:
+                return Gst.FlowReturn.OK
+            ts = rt / Gst.SECOND + len(samples) / _ASR_SAMPLE_RATE
             self._audio_cb(AudioChunk(samples=samples, timestamp=ts,
                                       sample_rate=_ASR_SAMPLE_RATE))
         finally:
@@ -804,7 +839,7 @@ class EgressPipeline:
             sink = self._mk('udpsink', 'sink', host=url.hostname, port=url.port)
         else:
             sink = self._mk('filesink', 'sink', location=self._dest)
-        if self.burnin is not None:
+        if self.burnin is not None or self._delay_ms > 0:
             # Nothing reaches the sink until the hold-back has elapsed, so
             # waiting for it to preroll would keep the pipeline out of PLAYING.
             sink.set_property('async', False)
