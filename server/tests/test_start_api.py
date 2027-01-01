@@ -50,6 +50,20 @@ def test_network_addresses_start(started, url, dest):
     assert started == [(url, dest, 'burn')]
 
 
+def test_sdi_output_starts_with_closed_captions(started):
+    started.clear()
+    assert post(url='sdi://0', dest='sdi://1')[0] == 200
+    assert started == [('sdi://0', 'sdi://1', 'embed')]
+
+
+@pytest.mark.parametrize('dest,captions', [
+    ('sdi://1', 'burn'), ('sdi://', 'embed'), ('sdi://one', 'embed')])
+def test_bad_sdi_outputs_are_refused(started, dest, captions):
+    started.clear()
+    assert post(url='sdi://0', dest=dest, captions=captions)[0] == 400
+    assert not started
+
+
 @pytest.mark.parametrize('url,dest', [
     ('sdi://0', '/home/someone/.bashrc'),
     ('sdi://0', 'file:///tmp/x.ts'),

@@ -28,6 +28,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -164,7 +165,7 @@ class _AuthManager:
 # ── HTTP handler ──────────────────────────────────────────────────────────────
 
 _SOURCE_SCHEMES = {'http', 'https', 'rtmp', 'rtmps', 'rtsp', 'rtsps', 'srt', 'sdi'}
-_DEST_SCHEMES = {'rtmp', 'rtmps', 'srt', 'udp'}
+_DEST_SCHEMES = {'rtmp', 'rtmps', 'srt', 'udp', 'sdi'}
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -384,8 +385,19 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if dest and urllib.parse.urlparse(dest).scheme.lower() not in _DEST_SCHEMES:
             self._send_json(
-                {'error': 'destination must start with rtmp://, srt:// or udp://'},
+                {'error': 'destination must start with rtmp://, srt://, udp:// '
+                          'or sdi://'},
                 400)
+            return
+        to_sdi = dest.lower().startswith('sdi:')
+        if to_sdi and not re.fullmatch(r'sdi://\d+/?', dest, re.IGNORECASE):
+            self._send_json(
+                {'error': 'an SDI destination is sdi:// and a connector number'},
+                400)
+            return
+        if to_sdi and captions == 'burn':
+            self._send_json(
+                {'error': 'SDI output carries closed captions only'}, 400)
             return
         if captions not in ('embed', 'burn'):
             self._send_json({'error': 'captions must be embed or burn'}, 400)
@@ -724,17 +736,26 @@ class _Handler(BaseHTTPRequestHandler):
         from ..io import decklink_devices
         devices = decklink_devices.list_devices()
         # Which sub-devices are currently owned by a live SDI session.
-        in_use = {}
+        in_use, sending = {}, {}
         for s in list(self._session_registry.values()):
             if s.url.lower().startswith('sdi://') and s.status in ('starting', 'live'):
                 try:
                     in_use[int(s.url.split('://', 1)[1])] = s.id
                 except (ValueError, IndexError):
                     pass
+            if s.dest.lower().startswith('sdi://') and s.status in ('starting', 'live'):
+                sending[int(s.dest[len('sdi://'):].rstrip('/'))] = s.id
         for d in devices:
             owner = in_use.get(d['index'])
+            d['output_session_id'] = sending.get(d['index'])
             d['session_id'] = owner
             if not d.get('can_input'):
+                continue
+            if d['output_session_id'] and not owner:
+                # Opening it as an input to look for a signal could disturb the
+                # picture it is sending.
+                d['signal_locked'] = None
+                d['mode'] = ''
                 continue
             if owner:
                 # A live session already holds this sub-device — opening it a

@@ -42,6 +42,7 @@
 
     <form id="sdi-form" class="row" style="display:none">
       <select id="sdi-input"><option value="">No DeckLink devices detected…</option></select>
+      <select id="sdi-output" aria-label="SDI output"><option value="">No SDI output</option></select>
       <button id="sdi-btn" class="btn-primary" type="submit">&#9654;&nbsp;Caption</button>
     </form>
     <div id="sdi-strip" class="sdi-strip" style="display:none"></div>
@@ -99,7 +100,7 @@
     </div>
   </div>
   <p id="url-hint" class="hint" style="margin-top:8px">Audio extracted server-side via yt-dlp — no third-party APIs.</p>
-  <p id="sdi-hint" class="hint" style="margin-top:8px;display:none">Embedded SDI audio from the Blackmagic DeckLink — requires Desktop Video driver.</p>
+  <p id="sdi-hint" class="hint" style="margin-top:8px;display:none">Embedded SDI audio from the Blackmagic DeckLink — requires Desktop Video driver. Pick an output to send the picture back out as 1080i59.94 with closed captions, about 7&nbsp;s behind the input.</p>
 </main>
 <script src="/js/config.js"></script>
 <script src="/js/caption-box.js"></script>
