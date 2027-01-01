@@ -117,7 +117,7 @@ input[type=url]::placeholder { color: #2c2c2c; }
   transition: color .15s, border-color .15s;
 }
 .source-tab.active { color: #ccc; border-color: #3a5a9a; }
-#sdi-input { flex: 1; background: #0d0d0d; color: #ccc; border: 1px solid #222;
+#sdi-input, #sdi-output { flex: 1; background: #0d0d0d; color: #ccc; border: 1px solid #222;
   border-radius: 5px; padding: 10px 12px; font-size: 0.9em; }
 .sdi-strip { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .sdi-conn {
