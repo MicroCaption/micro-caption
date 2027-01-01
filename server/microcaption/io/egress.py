@@ -14,12 +14,16 @@ Recipe notes (proven in server/scratch/egress_spike.py):
     writes the A53/GA94 caption SEI from cc_data metas.
   • One CEA-608 byte-pair per video frame, PTS-aligned via a video pad probe so
     captions never drift from the picture.
+
+An ``sdi://N`` destination skips the encoder: picture and sound go out of a
+DeckLink card, with the captions as CEA-708 CDP packets in the VANC.
 """
 import bisect
 import collections
 import itertools
 import math
 import queue as _queue
+import re
 import threading
 import time
 import urllib.parse
@@ -39,6 +43,18 @@ from ..caption.rollup_608 import RollUp608Encoder, EDM
 from .base import AudioChunk
 
 _ASR_SAMPLE_RATE = 16000
+
+# SDI output is always 1080i59.94, the US broadcast HD format. One 608 pair per
+# frame at 29.97 is also exactly the rate CEA-608 is defined at.
+_SDI_MODE = '1080i5994'
+_SDI_RATE = Fraction(30000, 1001)
+_SDI_CC_LINE = 9   # VANC line for caption packets (SMPTE ST 334-1)
+
+
+def sdi_index(uri: str) -> Optional[int]:
+    """The DeckLink sub-device in ``sdi://N``, or None if it isn't one."""
+    m = re.fullmatch(r'sdi://(\d+)/?', (uri or '').strip(), re.IGNORECASE)
+    return int(m[1]) if m else None
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -87,13 +103,20 @@ class CaptionInjector:
         self._ticks: '_queue.Queue' = _queue.Queue()
 
     # ── pipeline wiring ───────────────────────────────────────────────────────
-    def build_branch(self, pipeline: Gst.Pipeline, fps: int) -> Gst.Element:
+    def build_branch(self, pipeline: Gst.Pipeline, fps,
+                     cdp: bool = False) -> Gst.Element:
         """
-        Create the appsrc → ccconverter → cc_data branch, add it to *pipeline*,
-        and return the tail element whose src pad links to cccombiner.caption.
+        Create the appsrc → ccconverter branch, add it to *pipeline*, and return
+        the tail element whose src pad links to cccombiner.caption.
+
+        The branch carries cc_data for an encoder, or with *cdp* whole caption
+        packets for SDI: decklinkvideosink drops cc_data over 46 bytes, and a
+        29.97 fps frame carries 60.
         """
-        self._fps = max(1, fps)
-        self._frame_dur = Gst.SECOND // self._fps
+        rate = Fraction(fps)
+        self._fps = max(1, round(rate))
+        self._frame_dur = int(Gst.SECOND / rate)
+        framerate = f'framerate={rate.numerator}/{rate.denominator}'
 
         appsrc = Gst.ElementFactory.make('appsrc', 'cc-appsrc')
         appsrc.set_property('format', Gst.Format.TIME)
@@ -103,12 +126,13 @@ class CaptionInjector:
         # do-timestamp, whose wall-clock jitter desyncs the stateful 608 stream.
         appsrc.set_property('do-timestamp', False)
         appsrc.set_property('caps', Gst.Caps.from_string(
-            f'closedcaption/x-cea-608,format=raw,framerate={fps}/1'))
+            f'closedcaption/x-cea-608,format=raw,{framerate}'))
 
         conv = Gst.ElementFactory.make('ccconverter', 'cc-conv')
         capsf = Gst.ElementFactory.make('capsfilter', 'cc-caps')
         capsf.set_property('caps', Gst.Caps.from_string(
-            'closedcaption/x-cea-708,format=cc_data'))
+            f'closedcaption/x-cea-708,format=cdp,{framerate}' if cdp
+            else 'closedcaption/x-cea-708,format=cc_data'))
 
         for el in (appsrc, conv, capsf):
             pipeline.add(el)
@@ -233,7 +257,9 @@ class EgressPipeline:
     ``udp://`` → MPEG-TS, anything else → a local file (``.ts`` is MPEG-TS,
     otherwise FLV).
 
-    *source_uri* may be ``sdi://N`` to capture a DeckLink sub-device directly.
+    *source_uri* may be ``sdi://N`` to capture a DeckLink sub-device directly,
+    and *dest* may be ``sdi://N`` to play out of one. SDI output carries closed
+    captions only.
 
     With *burnin* set, captions are drawn into the picture (open captions)
     instead of embedded. Either way A/V is held back ``caption_delay_ms`` so
@@ -254,6 +280,12 @@ class EgressPipeline:
         self._fps = round(self._rate)
         if injector is not None:
             self._rate = Fraction(self._fps)
+        self._sdi_out = sdi_index(dest)
+        if self._sdi_out is not None:
+            if burnin is not None:
+                raise ValueError('SDI output carries closed captions only')
+            self._rate = _SDI_RATE
+            self._fps = round(_SDI_RATE)
         self._delay_ms = int(self._cfg.get('caption_delay_ms', 0))
         # Input spec limits — streams above this are rejected (CPU re-encode is
         # only real-time-safe up to ~1080p60).
@@ -278,8 +310,6 @@ class EgressPipeline:
         self._pipeline: Optional[Gst.Pipeline] = None
         self._loop: Optional[GLib.MainLoop] = None
         self._thread: Optional[threading.Thread] = None
-        self._cccombiner: Optional[Gst.Element] = None
-        self._mux: Optional[Gst.Element] = None
         self._running = False
         self._ended = False
         self._end_cb = None
@@ -315,7 +345,14 @@ class EgressPipeline:
         self._loop = GLib.MainLoop()
         self._running = True
         self._start_time = time.time()
-        self._pipeline.set_state(Gst.State.PLAYING)
+        started = self._pipeline.set_state(Gst.State.PLAYING)
+        if (self._sdi_out is not None
+                and started == Gst.StateChangeReturn.FAILURE):
+            self._running = False
+            self._pipeline.set_state(Gst.State.NULL)
+            raise RuntimeError(
+                f'could not open SDI output {self._sdi_out} (is the card '
+                'installed, and the connector free and set as an output?)')
         self._thread = threading.Thread(
             target=self._loop.run, daemon=True, name='egress-loop')
         self._thread.start()
@@ -382,10 +419,7 @@ class EgressPipeline:
         vrate = Gst.ElementFactory.make('videorate', 'vrate')
         vscale = Gst.ElementFactory.make('videoscale', 'vscale')
         vcaps = Gst.ElementFactory.make('capsfilter', 'vcaps')
-        vcaps.set_property('caps', Gst.Caps.from_string(
-            'video/x-raw,format=I420,'
-            f'framerate={self._rate.numerator}/{self._rate.denominator}'
-            + self._size_caps()))
+        vcaps.set_property('caps', Gst.Caps.from_string(self._video_caps()))
         cccombiner = Gst.ElementFactory.make('cccombiner', 'cc')
         # Give the aggregator slack so a caption pair pushed just after its video
         # frame passes the probe still lands on that frame.
@@ -393,16 +427,21 @@ class EgressPipeline:
             cccombiner.set_property('latency', 300 * Gst.MSECOND)
         except Exception:
             pass
+        to_sdi = self._sdi_out is not None
         # speed-preset MUST be fast enough to encode in real time or the live
         # source backs up and the RTMP server drops us ("reader too slow").
         # veryfast (OBS's own default) is a good quality/speed balance and is
         # easily real-time at 1080p on this 24-thread CPU; bitrate should match
         # the incoming stream so we don't throw away quality on re-encode.
-        x264 = self._mk('x264enc', 'venc', tune='zerolatency',
-                        speed_preset=self._cfg.get('x264_speed_preset', 'veryfast'),
-                        key_int_max=self._fps * 2,
-                        bitrate=int(self._cfg.get('bitrate', 6000)))
-        h264parse = Gst.ElementFactory.make('h264parse', 'vparse')
+        if to_sdi:
+            video_out = [Gst.ElementFactory.make('videoconvert', 'vout')]
+        else:
+            video_out = [
+                self._mk('x264enc', 'venc', tune='zerolatency',
+                         speed_preset=self._cfg.get('x264_speed_preset', 'veryfast'),
+                         key_int_max=self._fps * 2,
+                         bitrate=int(self._cfg.get('bitrate', 6000))),
+                Gst.ElementFactory.make('h264parse', 'vparse')]
 
         # ── audio: tee → [egress: AAC, delayed] + [ASR tap: 16k mono F32] ─────
         atee = Gst.ElementFactory.make('tee', 'atee')
@@ -417,10 +456,12 @@ class EgressPipeline:
         # Keep the source rate (48 kHz) — don't resample to 44.1 kHz (lossy and
         # pointless; YouTube ingests 48 kHz).
         acaps.set_property('caps', Gst.Caps.from_string(
-            'audio/x-raw,rate=48000,channels=2'))
-        aenc = self._mk('voaacenc', 'aenc',
-                        bitrate=int(self._cfg.get('audio_bitrate', 192000)))
-        aparse = Gst.ElementFactory.make('aacparse', 'aparse')
+            'audio/x-raw,rate=48000,channels=2'
+            + (',format=S16LE,layout=interleaved' if to_sdi else '')))
+        audio_out = [] if to_sdi else [
+            self._mk('voaacenc', 'aenc',
+                     bitrate=int(self._cfg.get('audio_bitrate', 192000))),
+            Gst.ElementFactory.make('aacparse', 'aparse')]
         # ASR branch (NOT delayed — ASR must see audio as early as possible so
         # captions are ready by the time the delayed picture catches up)
         asr_q = self._mk('queue', 'asr-q', leaky=2)   # leaky=downstream
@@ -435,15 +476,22 @@ class EgressPipeline:
         asr_sink.set_property('drop', True)
         asr_sink.set_property('sync', False)
 
-        # ── muxer + sink ──────────────────────────────────────────────────────
-        mux = self._make_mux()
-        sink = self._make_sink()
+        # ── muxer + sink, or the card's own picture and sound outputs ─────────
+        if to_sdi:
+            sinks = self._make_sdi_sinks()
+            video_out.append(sinks[0])
+            audio_out.append(sinks[1])
+        else:
+            mux = self._make_mux()
+            sink = self._make_sink()
+            p.add(mux)
+            p.add(sink)
+            mux.link(sink)
 
         for el in (vqueue, vconv, vrate, vscale, vcaps,
-                   cccombiner, x264, h264parse,
-                   atee, aqueue, aconv, ares, acaps, aenc, aparse,
-                   asr_q, asr_conv, asr_res, asr_caps, asr_sink,
-                   mux, sink):
+                   cccombiner, *video_out,
+                   atee, aqueue, aconv, ares, acaps, *audio_out,
+                   asr_q, asr_conv, asr_res, asr_caps, asr_sink):
             p.add(el)
         if src is not None:
             p.add(src)
@@ -452,7 +500,9 @@ class EgressPipeline:
         vqueue.link(vconv)
         if burn or self._is_sdi:
             # SDI is usually interlaced, and re-encoding fields would comb.
-            deint = self._mk('deinterlace', 'deint', fields=1)   # 1 = top
+            # Interlaced output needs both fields' motion, so keep them all.
+            deint = self._mk('deinterlace', 'deint',
+                             fields=0 if to_sdi else 1)   # 0 = all, 1 = top
             p.add(deint)
             vconv.link(deint)
             deint.link(vrate)
@@ -460,14 +510,15 @@ class EgressPipeline:
             vconv.link(vrate)
         vrate.link(vscale)
         vscale.link(vcaps)
-        frames = self._link_hold(p, vcaps) if hold else vcaps
+        frames = self._link_interlace(p, vcaps) if to_sdi else vcaps
+        frames = self._link_hold(p, frames) if hold else frames
         if burn:
             self._link_burnin(p, frames, cccombiner)
         else:
             frames.link(cccombiner)
-        cccombiner.link(x264)
-        x264.link(h264parse)
-        h264parse.link(mux)
+        self._link_all(cccombiner, *video_out)
+        if not to_sdi:
+            video_out[-1].link(mux)
         # audio egress branch
         atee.link(aqueue)
         aqueue.link(aconv)
@@ -476,12 +527,11 @@ class EgressPipeline:
         if hold:
             adelay = self._mk('clocksync', 'adelay')
             p.add(adelay)
-            acaps.link(adelay)
-            adelay.link(aenc)
+            self._link_all(acaps, adelay, *audio_out)
         else:
-            acaps.link(aenc)
-        aenc.link(aparse)
-        aparse.link(mux)
+            self._link_all(acaps, *audio_out)
+        if not to_sdi:
+            audio_out[-1].link(mux)
         # audio ASR-tap branch
         atee.link(asr_q)
         asr_q.link(asr_conv)
@@ -489,23 +539,20 @@ class EgressPipeline:
         asr_res.link(asr_caps)
         asr_caps.link(asr_sink)
         asr_sink.connect('new-sample', self._on_asr_sample)
-        mux.link(sink)
 
         # caption branch — the injector's pusher emits one pair per video frame,
         # driven by a probe on the (post-videorate, held-back) video just before
         # cccombiner so captions stay frame-locked to the picture.
         if self.injector is not None:
-            tail = self.injector.build_branch(p, self._fps)
+            tail = self.injector.build_branch(p, self._rate, cdp=to_sdi)
             tail.get_static_pad('src').link(
                 cccombiner.get_request_pad('caption'))
             if not hold:
-                vcaps.get_static_pad('src').add_probe(
+                frames.get_static_pad('src').add_probe(
                     Gst.PadProbeType.EVENT_DOWNSTREAM, self._on_source_segment)
             frames.get_static_pad('src').add_probe(
                 Gst.PadProbeType.BUFFER, self._on_video_frame)
 
-        self._cccombiner = cccombiner
-        self._mux = mux
         if hold:
             for name in ('vqueue', 'atee'):
                 p.get_by_name(name).get_static_pad('sink').add_probe(
@@ -516,6 +563,33 @@ class EgressPipeline:
         else:
             self._add_sdi_source(p, vqueue, atee)
         return p
+
+    # ── SDI output ────────────────────────────────────────────────────────────
+    def _link_interlace(self, p: Gst.Pipeline, head: Gst.Element) -> Gst.Element:
+        """head → interlace → caps: 59.94 frames a second become the two fields
+        of 29.97, so motion stays as smooth as the source."""
+        inter = self._mk('interlace', 'inter', field_pattern='1:1',
+                         top_field_first=True)
+        caps = self._mk('capsfilter', 'icaps')
+        caps.set_property('caps', Gst.Caps.from_string(
+            'video/x-raw,interlace-mode=interleaved,framerate='
+            f'{self._rate.numerator}/{self._rate.denominator}'))
+        p.add(inter)
+        p.add(caps)
+        self._link_all(head, inter, caps)
+        return caps
+
+    def _make_sdi_sinks(self) -> Tuple[Gst.Element, Gst.Element]:
+        """The card's picture and sound outputs."""
+        video = self._mk('decklinkvideosink', 'sdi-video-out',
+                         device_number=self._sdi_out, mode=_SDI_MODE,
+                         cc_line=_SDI_CC_LINE)
+        audio = self._mk('decklinkaudiosink', 'sdi-audio-out',
+                         device_number=self._sdi_out)
+        for sink in (video, audio):
+            # As in _make_sink: the hold-back would stop these prerolling.
+            sink.set_property('async', False)
+        return video, audio
 
     # ── hold-back ─────────────────────────────────────────────────────────────
     def _link_hold(self, p: Gst.Pipeline, head: Gst.Element) -> Gst.Element:
@@ -813,6 +887,17 @@ class EgressPipeline:
         return Gst.FlowReturn.OK
 
     # ── helpers ───────────────────────────────────────────────────────────────
+    def _video_caps(self) -> str:
+        """The fixed picture format every source is brought to."""
+        if self._sdi_out is not None:
+            fields = self._rate * 2
+            return ('video/x-raw,format=UYVY,width=1920,height=1080,'
+                    'pixel-aspect-ratio=1/1,colorimetry=bt709,'
+                    f'framerate={fields.numerator}/{fields.denominator}')
+        return ('video/x-raw,format=I420,'
+                f'framerate={self._rate.numerator}/{self._rate.denominator}'
+                + self._size_caps())
+
     def _size_caps(self) -> str:
         w, h = self._cfg.get('width'), self._cfg.get('height')
         return (f',width={int(w)},height={int(h)},pixel-aspect-ratio=1/1'
@@ -851,6 +936,11 @@ class EgressPipeline:
     def _q_time(self) -> int:
         # headroom above the delay so the queue never blocks steady state
         return self._delay_ns() + 2 * Gst.SECOND
+
+    @staticmethod
+    def _link_all(*elements: Gst.Element) -> None:
+        for a, b in zip(elements, elements[1:]):
+            a.link(b)
 
     @staticmethod
     def _mk(factory: str, name: str, **props) -> Gst.Element:

@@ -371,6 +371,14 @@ async function refreshSdi(){
     if(prev)sel.value=prev;
   }
 
+  const out=document.getElementById('sdi-output'), prevOut=out.value;
+  out.innerHTML='<option value="">No SDI output</option>'+
+    devices.filter(d=>d.can_output).map(d=>
+      `<option value="sdi://${d.index}">Send out of SDI ${d.index} — ${escH(d.label)}${d.output_session_id?' — in use':''}</option>`
+    ).join('');
+  out.value=prevOut;
+  if(out.selectedIndex<0)out.selectedIndex=0;
+
   const strip=document.getElementById('sdi-strip');
   if(!devices.length){
     strip.innerHTML='<span class="hint">No SDI connectors — install the Blackmagic Desktop Video driver.</span>';
@@ -379,6 +387,7 @@ async function refreshSdi(){
   strip.innerHTML=devices.map(d=>{
     let dotCls='dot-unknown',label='—';
     if(d.session_id){dotCls='dot-busy';label='captioning';}
+    else if(d.output_session_id){dotCls='dot-busy';label='sending';}
     else if(d.signal_locked===true){dotCls='dot-signal';label=d.mode||'locked';}
     else if(d.signal_locked===false){dotCls='dot-nosignal';label='no signal';}
     const role=d.can_input&&d.can_output?'IN/OUT':d.can_output?'OUT':'IN';
@@ -394,16 +403,18 @@ if(sdiForm){
     const sel=document.getElementById('sdi-input');
     const btn=document.getElementById('sdi-btn');
     const url=sel.value;
+    const dest=document.getElementById('sdi-output').value;
     if(!url){alert('No SDI input selected');return;}
     btn.disabled=true; btn.textContent='Starting…';
     try{
       const r=await fetch(API+'/api/start',{
         method:'POST',
         headers:{'Content-Type':'application/x-www-form-urlencoded'},
-        body:'url='+encodeURIComponent(url),
+        body:new URLSearchParams(dest?{url,dest,captions:'embed'}:{url}),
       });
       const d=await r.json();
-      if(d.session_id){
+      if(d.session_id&&dest){await refresh(); await watchRelayStart(d.session_id);}
+      else if(d.session_id){
         window.open('/player?id='+d.session_id,'_blank','noopener');
         await refresh();
       }else if(d.error){alert('Error: '+d.error);}

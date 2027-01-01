@@ -70,6 +70,23 @@ picture (≈ ASR latency, default 2500 ms).
 - `server/scratch/egress_m3_test.py` — same against a file source.
 - `server/scratch/egress_spike.py` — the original embed feasibility proof.
 
+## SDI output with closed captions
+
+On the dashboard's **SDI** tab, pick an input and an output. The picture goes
+back out as 1080i59.94 with stereo sound, and closed captions (CEA-608 CC1 in
+CEA-708 packets) on VANC line 9. It runs about 7 s behind the input so captions
+line up with the speech. Without the dashboard:
+```bash
+curl localhost:8765/api/start --data-urlencode url=sdi://0 \
+  --data-urlencode dest=sdi://1
+```
+
+- The output stops if MicroCaption or the machine stops. In a live signal path,
+  put an SDI bypass switch around it.
+- On a DeckLink Duo 2, each connector is an input or an output. Use two
+  different numbers.
+- `server/tests/test_sdi_output.py` checks the whole chain up to the card.
+
 ## Burnt-in captions (TelVue and other SRT/RTMP receivers)
 
 The dashboard's **Burnt-in → TelVue** tab draws the captions into the picture

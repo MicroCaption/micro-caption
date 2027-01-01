@@ -288,7 +288,8 @@ def main() -> None:
         If *dest* is given, this is a **relay** session: the source is ingested,
         captioned, and re-muxed back out to *dest* (an RTMP endpoint) with the
         captions embedded in the H.264 SEI, or drawn into the picture when
-        *captions* is ``burn``.
+        *captions* is ``burn``. A *dest* of ``sdi://N`` plays out of a DeckLink
+        card instead, with closed captions only.
         """
         session_id = uuid.uuid4().hex[:8]
         dest = (dest or '').strip()
